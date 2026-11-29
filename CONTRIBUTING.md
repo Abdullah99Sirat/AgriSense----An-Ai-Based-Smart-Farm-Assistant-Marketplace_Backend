@@ -22,7 +22,7 @@ npm test
 - `DATABASE_URL` — a reachable PostgreSQL database
 - `JWT_SECRET` — at least 32 characters
 
-Put both in the `.env` file that `src/config/env.ts` loads. There is no CI workflow in the repository yet, so set them locally before running `npm test`; the workflow will supply its own once it lands.
+Put both in the `.env` file that `src/config/env.ts` loads. CI runs the same suite against a Postgres service container (`.github/workflows/ci.yml`), so a local run is a shortcut, not a substitute — the PR check is the authority.
 
 Both commands must pass. If a test fails for a reason you believe is unrelated, say so in the PR body instead of skipping it.
 
@@ -34,6 +34,30 @@ Every comment gets one of two replies:
 - why it does not apply here.
 
 Then resolve the thread. A PR with open threads is not ready to merge.
+
+### Which reviewer owns what
+
+Four checks run on every pull request. They are scoped so they overlap as little
+as possible — when two of them raise the same thing, answer it once and link the
+other thread to the answer.
+
+| Check | Owns | Deliberately ignores |
+|---|---|---|
+| `CI` | typecheck and the test suite against Postgres | anything a test cannot express |
+| `CodeQL` | injection, authorization, SSRF, path handling, workflow permissions | style, naming, design taste |
+| `CodeRabbit` | error paths, API contract, missing tests, migrations | formatting the linter owns, lockfile diffs |
+| Devin | security reasoning and architecture — why a control is in the wrong place | line-level nits |
+
+`CodeQL` reports `neutral` on a Dependabot pull request, because GitHub runs
+those workflows with a read-only token and the analysis cannot upload. That is
+expected, not a failure; review the dependency diff instead.
+
+### Owner-authored pull requests
+
+GitHub does not allow approving your own pull request, and the ruleset requires
+an approval plus a code-owner review. The owner's own PRs therefore merge with
+the owner bypass, **after** CI, CodeQL and both review bots are green and every
+thread is resolved. The bypass skips the approval step, not the checks.
 
 ## Secrets
 
