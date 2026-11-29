@@ -13,3 +13,6 @@ __pycache__/
 
 # Runtime uploads (diagnosis images)
 uploads/
+
+# Private security notes (agent-facing). Kept out of the public repo.
+.ai/
