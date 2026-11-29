@@ -63,8 +63,18 @@ describe('speech fallback chain', () => {
     const { synthesizeSpeech: fresh } = await import('../src/services/ttsService.js');
     const result = await fresh(`আপনার ধানে রোগ হয়েছে ${Date.now()}.`, 'bn-BD', 'FEMALE');
 
-    expect(calls.some((u) => u.includes('127.0.0.1:5050'))).toBe(true);
-    expect(calls.some((u) => u.includes('texttospeech.googleapis.com'))).toBe(true);
+    // Compare parsed hosts, not substrings: `includes('example.com')` also
+    // matches evil.example.com.evil.test, which is exactly the check CodeQL
+    // flags — and it is a weaker assertion than the one we want anyway.
+    const hosts = calls.map((u) => {
+      try {
+        return new URL(u).host;
+      } catch {
+        return '';
+      }
+    });
+    expect(hosts).toContain('127.0.0.1:5050');
+    expect(hosts).toContain('texttospeech.googleapis.com');
     expect(result.voice).toBe('bn-BD-Standard-A');
     expect(result.audio_base64).toBe(Buffer.from('fake-mp3-bytes').toString('base64'));
   });
