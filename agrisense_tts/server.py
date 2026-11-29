@@ -80,16 +80,24 @@ def _load():
 def synthesize(text, speaker_id):
     """Returns (wav bytes, duration in seconds) for the given text.
 
-    The duration is read from the written stream rather than derived from the
-    byte count: that would count the header and assume the sample rate.
+    Duration is measured by reading the finished WAV back, not by querying the
+    writer: a Wave_write has no frame count or rate until it closes, and asking
+    it raised `wave.Error: frame rate not set`. That exception escaped before
+    the header was written, the context manager then failed on close, and the
+    request returned 500 even though the audio itself was fine.
     """
     with _lock:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             _voice.synthesize_wav(text, wav, syn_config=SynthesisConfig(speaker_id=speaker_id))
-            frames = wav.getnframes()
-            rate = wav.getframerate()
-        return buffer.getvalue(), (frames / float(rate) if rate else 0.0)
+        data = buffer.getvalue()
+
+    # Read the header the writer just produced. A zero-frame result is a real
+    # failure and raises here instead of being reported as a silent 200.
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        frames = wav.getnframes()
+        rate = wav.getframerate()
+    return data, (frames / float(rate) if rate else 0.0)
 
 
 class Handler(BaseHTTPRequestHandler):
