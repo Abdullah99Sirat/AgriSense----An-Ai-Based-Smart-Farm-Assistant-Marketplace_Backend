@@ -83,8 +83,18 @@ function unavailable(): AppError {
 
 // ─── Disk cache helpers ───────────────────────────────────────────────────────
 
+/// Bumped when the speech engine changes. It is part of the cache key, so a
+/// deployment that keeps its tts_cache/ directory does not serve clips made by
+/// the previous engine: without this, every text already cached would keep
+/// playing the old voice forever, because the key is language + text only.
+/// v1 = TensorFlow bangla-tts, v2 = Piper bn_BD-google-medium.
+const TTS_CACHE_VERSION = 'v2-piper';
+
 function ttsHash(languageCode: string, text: string): string {
-  return crypto.createHash('sha256').update(`${languageCode}\0${text}`).digest('hex');
+  return crypto
+    .createHash('sha256')
+    .update(`${TTS_CACHE_VERSION}\0${languageCode}\0${text}`)
+    .digest('hex');
 }
 
 function ensureCacheDir(): void {

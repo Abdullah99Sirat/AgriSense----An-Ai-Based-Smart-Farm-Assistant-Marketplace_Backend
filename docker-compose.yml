@@ -48,7 +48,9 @@ services:
   tts:
     build: ./agrisense_tts
     image: agrisense-tts
-    platform: linux/amd64
+    # No `platform:` pin any more. onnxruntime ships arm64 wheels, so the image
+    # builds natively on Apple Silicon and ARM servers; the amd64 pin was only
+    # ever needed because TensorFlow 1.14 had no arm64 wheels.
     # No ports: only the api container may reach the sidecar.
     networks:
       - ttsnet

@@ -49,12 +49,18 @@ def _load():
 
 
 def synthesize(text):
-    """Returns 16-bit PCM WAV bytes for the given text."""
+    """Returns (wav bytes, duration in seconds) for the given text.
+
+    The duration is read from the written stream rather than derived from the
+    byte count: that would count the header and assume the sample rate.
+    """
     with _lock:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
             _voice.synthesize_wav(text, wav)
-        return buffer.getvalue()
+            frames = wav.getnframes()
+            rate = wav.getframerate()
+        return buffer.getvalue(), (frames / float(rate) if rate else 0.0)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -97,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             started = time.time()
-            audio = synthesize(text)
+            audio, seconds = synthesize(text)
             self._json(
                 200,
                 {
@@ -105,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
                     "mime_type": "audio/wav",
                     "voice": "bn_BD-google-medium",
                     "language": "bn-BD",
-                    "seconds": round(len(audio) / 2.0 / 22050.0, 2),
+                    "seconds": round(seconds, 2),
                     "elapsed_seconds": round(time.time() - started, 2),
                 },
             )
