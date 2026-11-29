@@ -1,5 +1,4 @@
 import { Request, Response } from 'express';
-import fs from 'fs';
 import prisma from '../config/db';
 import { AppError } from '../lib/errors';
 import type { AuthRequest } from '../middleware/authMiddleware';
@@ -8,6 +7,7 @@ import { diagnoseLeafWithRAG } from '../services/ragService';
 import {
   cleanupTempFile,
   fallbackUpload,
+  readUploadedFile,
   resolveCropScanImage,
   sniffImageMime,
   uploadCropScanImage,
@@ -159,7 +159,9 @@ export const scanLeaf = async (req: AuthRequest, res: Response): Promise<void> =
       }
     }
 
-    const fileBuffer = fs.readFileSync(file.path);
+    // Read through the service so the path is checked against the uploads
+    // directory instead of being trusted straight from the request.
+    const fileBuffer = readUploadedFile(file.path);
     // The multipart part usually arrives as octet-stream; both the model and the
     // bucket need the real type, so it is read from the bytes once, here.
     const detectedMime = sniffImageMime(fileBuffer, file.originalname, file.mimetype);

@@ -152,13 +152,80 @@ export async function resolveCropScanImage(imageRef: string | null | undefined):
 }
 
 /**
- * Safely deletes a temporary upload file if it still exists on disk.
+ * The directory multer writes temporary scans into.
+ *
+ * Absolute on purpose. multer resolves a relative `dest` against
+ * `process.cwd()`, so `uploads/` would land in a different place depending on
+ * where the server was started — and the cleanup and rotation below, which are
+ * anchored to this path, would then be looking somewhere else.
  */
-export function cleanupTempFile(filePath: string | null | undefined): boolean {
+export function localUploadsDir(): string {
+  return path.resolve(__dirname, '../../uploads');
+}
+
+/**
+ * Resolves [candidate] against [dir], or null unless it names a file inside it.
+ *
+ * Every path this service touches is one multer generated or one it generated
+ * itself, so an escape should be impossible today. The check is here so that
+ * stays true if a caller ever passes something it did not build: without it, a
+ * future `req.query.path` reaching this code would be a traversal.
+ *
+ * Exported so the containment rule itself can be tested directly.
+ */
+export function resolveWithin(dir: string, candidate: string): string | null {
+  const base = path.resolve(dir);
+  const resolved = path.resolve(base, candidate);
+  const relative = path.relative(base, resolved);
+  // `..foo` is a legal filename inside the directory; `../foo` is not. Comparing
+  // against `..` plus a separator keeps the two apart.
+  if (
+    relative === '' ||
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return null;
+  }
+  return resolved;
+}
+
+/**
+ * Reads a temporary upload, refusing anything outside the uploads directory.
+ *
+ * multer hands back a path it generated, but it reaches this service through a
+ * controller argument, so the path is re-checked at the point of use rather than
+ * trusted across the boundary.
+ */
+export function readUploadedFile(
+  filePath: string,
+  options: { uploadsDir?: string } = {},
+): Buffer {
+  const dir = options.uploadsDir ?? localUploadsDir();
+  const safe = resolveWithin(dir, filePath);
+  if (!safe || !fs.existsSync(safe)) {
+    throw new AppError(400, 'validation_error', 'Uploaded image is missing', undefined, 'ছবিটি পাওয়া যায়নি।');
+  }
+  return fs.readFileSync(safe);
+}
+
+/**
+ * Safely deletes a temporary upload file if it still exists on disk.
+ *
+ * [dir] is the directory the file is allowed to live in. It defaults to the
+ * uploads directory, so a path from anywhere else is ignored rather than
+ * unlinked.
+ */
+export function cleanupTempFile(
+  filePath: string | null | undefined,
+  dir: string = localUploadsDir(),
+): boolean {
   if (!filePath) return false;
+  const safe = resolveWithin(dir, filePath);
+  if (!safe) return false;
   try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (fs.existsSync(safe)) {
+      fs.unlinkSync(safe);
       return true;
     }
   } catch {
@@ -180,7 +247,7 @@ export function rotateLocalUploads(options: {
   maxFiles?: number;
   nowMs?: number;
 } = {}): number {
-  const dir = options.uploadsDir ?? path.resolve(__dirname, '../../uploads');
+  const dir = options.uploadsDir ?? localUploadsDir();
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_UPLOAD_AGE_MS;
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_LOCAL_UPLOADS;
   const nowMs = options.nowMs ?? Date.now();
@@ -189,20 +256,21 @@ export function rotateLocalUploads(options: {
 
   let removed = 0;
   try {
-    const entries = fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => {
-        const fullPath = path.join(dir, entry.name);
-        const stat = fs.statSync(fullPath);
-        return { fullPath, mtimeMs: stat.mtimeMs };
-      })
-      .sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const entries: { fullPath: string; mtimeMs: number }[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      // Only regular files: a symlink pointing out of the directory is not a
+      // temporary scan, and following one would step outside the uploads tree.
+      if (!entry.isFile()) continue;
+      const fullPath = resolveWithin(dir, entry.name);
+      if (!fullPath) continue;
+      entries.push({ fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs });
+    }
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
 
     const survivors: typeof entries = [];
     for (const item of entries) {
       if (nowMs - item.mtimeMs > maxAgeMs) {
-        if (cleanupTempFile(item.fullPath)) removed += 1;
+        if (cleanupTempFile(item.fullPath, dir)) removed += 1;
       } else {
         survivors.push(item);
       }
@@ -211,7 +279,7 @@ export function rotateLocalUploads(options: {
     if (survivors.length > maxFiles) {
       const excess = survivors.length - maxFiles;
       for (let i = 0; i < excess; i += 1) {
-        if (cleanupTempFile(survivors[i]?.fullPath)) removed += 1;
+        if (cleanupTempFile(survivors[i]?.fullPath, dir)) removed += 1;
       }
     }
   } catch {
@@ -252,12 +320,11 @@ export async function uploadCropScanImage(
   filePath: string,
   originalFilename: string,
   mimeType: string,
+  options: { uploadsDir?: string } = {},
 ): Promise<UploadResult> {
-  if (!fs.existsSync(filePath)) {
-    throw new AppError(400, 'validation_error', 'Uploaded image is missing', undefined, 'ছবিটি পাওয়া যায়নি।');
-  }
-
-  const fileBuffer = fs.readFileSync(filePath);
+  // Read through the containment check rather than off `filePath` directly: the
+  // path arrives as an argument, so it is re-checked here instead of trusted.
+  const fileBuffer = readUploadedFile(filePath, options);
   if (fileBuffer.length === 0) {
     throw new AppError(400, 'validation_error', 'Uploaded image is empty', undefined, 'ছবিটি খালি।');
   }
