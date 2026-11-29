@@ -8,7 +8,8 @@
 2. Commit and push the branch.
 3. Open a pull request against `main`.
 4. Answer every review comment. CodeRabbit and Devin Review both review each PR automatically.
-5. Once CI is green and the owner has approved, the PR is merged.
+5. Once CI is green and the owner has approved, the PR is merged. (The owner's
+   own PRs cannot be approved — see [Owner-authored pull requests](#owner-authored-pull-requests).)
 
 ## Before you open the PR
 
@@ -37,7 +38,8 @@ Then resolve the thread. A PR with open threads is not ready to merge.
 
 ### Which reviewer owns what
 
-Four checks run on every pull request. They are scoped so they overlap as little
+Four checks run on every pull request that targets `main` (drafts are excluded).
+They are scoped so they overlap as little
 as possible — when two of them raise the same thing, answer it once and link the
 other thread to the answer.
 
@@ -48,9 +50,12 @@ other thread to the answer.
 | `CodeRabbit` | error paths, API contract, missing tests, migrations | formatting the linter owns, lockfile diffs |
 | Devin | security reasoning and architecture — why a control is in the wrong place | line-level nits |
 
-`CodeQL` reports `neutral` on a Dependabot pull request, because GitHub runs
-those workflows with a read-only token and the analysis cannot upload. That is
-expected, not a failure; review the dependency diff instead.
+`CodeQL` has finished `neutral` on every Dependabot pull request in this
+repository — the check reports `3 configurations not found` and no analysis
+runs. Treat that as expected for a Dependabot branch and review the dependency
+diff by hand. Do not assume it is universal: a `neutral` on a human's pull
+request means the analysis did not run, and that is worth investigating rather
+than waving through.
 
 ### Owner-authored pull requests
 
