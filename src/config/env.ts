@@ -35,6 +35,11 @@ const envSchema = z.object({
   RSS_FEEDS: z.string().default(''),
   /// Google Cloud Text-to-Speech key (not the Gemini AI Studio key).
   GOOGLE_TTS_API_KEY: z.string().optional(),
+  /// Local bangla-tts sidecar (`agrisense_tts/`). Needs no API key, but requires
+  /// Python 3.7 + TensorFlow 1.14 and the 628 MB model weights. Set it to an
+  /// empty string to disable the sidecar and leave Google or the device voice
+  /// in charge.
+  BANGLA_TTS_URL: z.string().default('http://127.0.0.1:5050'),
   PUBLIC_API_URL: z.string().url().optional(),
   AI_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
   /// What the platform keeps from each vendor sale, as a percentage. Used to

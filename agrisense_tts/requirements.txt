@@ -1,0 +1,19 @@
+# The bangla-tts model is TensorFlow 1.14 / Python 3.7 only, so the sidecar needs
+# a legacy interpreter. These are the versions that actually import together on
+# Windows; the upstream pins (protobuf 4.x, gast 0.7, librosa 0.7.1) break on it:
+# TensorFlow 1.14 cannot load protobuf 4 or gast 0.7, and librosa 0.7.1 imports
+# numba.decorators, which current numba no longer ships.
+tensorflow==1.14.0
+numpy==1.18.0
+scipy==1.4.1
+librosa==0.8.1
+numba==0.56.4
+llvmlite==0.39.1
+protobuf==3.19.6
+gast==0.2.2
+# Imported by the model package itself: graph.py pulls tqdm for its progress bar,
+# data_load.py pulls requests and wget for the weight downloader. Any version
+# that still supports 3.7 works; these are the last ones that do.
+tqdm==4.66.4
+requests==2.31.0
+wget==3.2

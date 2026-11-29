@@ -1,6 +1,8 @@
 node_modules/
 .env
 .env.*
+# Placeholders only, no secrets — this one is meant to be committed.
+!.env.example
 dist/
 logs/
 *.log
@@ -13,6 +15,9 @@ __pycache__/
 
 # Runtime uploads (diagnosis images)
 uploads/
+
+# TTS disk cache — synthesised MP3s keyed by SHA-256; excluded from VCS
+tts_cache/
 
 # Private security notes (agent-facing). Kept out of the public repo.
 .ai/
