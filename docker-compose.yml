@@ -29,6 +29,9 @@ services:
       TRUST_PROXY_HOPS: 0
       # Service name on the compose network, not localhost.
       BANGLA_TTS_URL: http://tts:5050
+      # Part of the speech cache key. Change it in the same edit as the sidecar's
+      # PIPER_SPEAKER, or cached clips keep playing the old voice.
+      TTS_VOICE_TAG: piper-speaker-15
     ports:
       - "3000:3000"
     networks:

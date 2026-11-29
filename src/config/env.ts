@@ -20,6 +20,10 @@ const envSchema = z.object({
   /// trusting the header on a directly exposed port lets a caller forge req.ip
   /// and step around every rate limit.
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+  /// Identifies the speech voice in the cache key. Set it to something that
+  /// changes when the sidecar's voice changes (model or speaker), otherwise
+  /// clips cached for the previous voice keep being served for the same text.
+  TTS_VOICE_TAG: z.string().default(''),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().min(1).optional(),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
