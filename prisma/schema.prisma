@@ -447,6 +447,7 @@ model KnowledgeChunk {
   createdAt DateTime               @default(now()) @map("created_at")
 
   @@index([diseaseId])
+  @@index([crop])
   @@map("knowledge_chunks")
 }
 

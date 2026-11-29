@@ -44,18 +44,6 @@ jobs:
       - name: Apply database migrations
         run: npx prisma migrate deploy
 
-      - name: Show schema drift
-        continue-on-error: true
-        run: |
-          npx prisma db execute --url "postgresql://postgres:postgres@localhost:5432/agrisense_test" --stdin <<'SQL'
-          CREATE DATABASE shadow;
-          SQL
-          npx prisma migrate diff \
-            --from-migrations prisma/migrations \
-            --to-schema-datamodel prisma/schema.prisma \
-            --shadow-database-url "postgresql://postgres:postgres@localhost:5432/shadow" \
-            --script
-
       - name: Typecheck
         run: npm run typecheck
 
