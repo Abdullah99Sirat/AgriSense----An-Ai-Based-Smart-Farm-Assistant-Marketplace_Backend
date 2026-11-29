@@ -7,6 +7,7 @@ import { env } from './config/env';
 import prisma from './config/db';
 import { AppError, banglaForFailure } from './lib/errors';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { apiLimiter } from './middleware/rateLimit';
 import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
 import diagnosisRoutes from './routes/diagnosisRoutes';
@@ -22,6 +23,14 @@ import weatherRoutes from './routes/weatherRoutes';
 import { calendarRouter, cropRouter, metaRouter } from './routes/cropRoutes';
 
 const app = express();
+
+// Behind a PaaS proxy (Render, Railway, Vercel) req.ip is the proxy's address,
+// so every client would share one rate-limit bucket and the first busy minute
+// would lock everyone out. One hop is the documented deployment shape; locally
+// there is no proxy, so the setting stays off.
+if (env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
 
 app.disable('x-powered-by');
 app.use(helmet());
@@ -75,6 +84,10 @@ if (!fs.existsSync(uploadsDir)) {
 if (env.NODE_ENV !== 'production') {
   app.use('/uploads', express.static(uploadsDir));
 }
+
+// Every /api route gets a ceiling. Routers that already apply a tighter limiter
+// (auth, AI) keep it; this only covers the ones that had none.
+app.use('/api', apiLimiter);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
