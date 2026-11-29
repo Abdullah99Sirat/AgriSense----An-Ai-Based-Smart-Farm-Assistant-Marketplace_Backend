@@ -22,7 +22,7 @@ npm test
 - `DATABASE_URL` — a reachable PostgreSQL database
 - `JWT_SECRET` — at least 32 characters
 
-Put both in the `.env` file that `src/config/env.ts` loads. CI supplies its own values, so this only matters locally.
+Put both in the `.env` file that `src/config/env.ts` loads. There is no CI workflow in the repository yet, so set them locally before running `npm test`; the workflow will supply its own once it lands.
 
 Both commands must pass. If a test fails for a reason you believe is unrelated, say so in the PR body instead of skipping it.
 
