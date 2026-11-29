@@ -38,9 +38,11 @@ Then resolve the thread. A PR with open threads is not ready to merge.
 
 ### Which reviewer owns what
 
-Four checks gate a pull request to `main` — though CodeRabbit skips drafts and
-only watches `main`, while CI and CodeQL run on every pull request. They are
-scoped so they overlap as little
+Four checks gate a pull request to `main`. Which of them runs on a given PR —
+and on which branches — is set by `.github/workflows/ci.yml`, the repository's
+code scanning settings, and `.coderabbit.yaml`; read those rather than assuming
+from this table. What the table records is the division of labour, so they
+overlap as little
 as possible — when two of them raise the same thing, answer it once and link the
 other thread to the answer.
 
