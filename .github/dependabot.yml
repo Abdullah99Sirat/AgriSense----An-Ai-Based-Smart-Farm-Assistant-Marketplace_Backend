@@ -1,0 +1,36 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for all security fixes. Without this the first run of Dependabot
+      # opened 17 separate PRs against the same lockfile, which is noise to
+      # review and conflicts with itself as each one merges.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+    ignore:
+      # Major bumps change the API surface. Take those deliberately, in a branch,
+      # not as an automated PR nobody read.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: pip
+    directory: "/agrisense_tts"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      # Every pin here is set by the bangla-tts model: TensorFlow 1.14 on Python
+      # 3.7, which rules out protobuf 4+, numpy 1.19+, requests 2.32+ and any
+      # TF 2.x. Dependabot cannot see that constraint, so it opened four PRs that
+      # would each break the sidecar at import. Alerts still appear in the
+      # Security tab; only the automatic PRs are suppressed.
+      - dependency-name: "*"
