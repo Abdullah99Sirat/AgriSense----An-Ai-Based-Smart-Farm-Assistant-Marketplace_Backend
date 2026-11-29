@@ -41,6 +41,7 @@ USER appuser
 # 0.0.0.0 inside the container: the sidecar is only reachable on the compose
 # network, never published to the host.
 ENV PIPER_VOICE=/models/bn_BD-google-medium.onnx \
+    PIPER_SPEAKER=15 \
     BANGLA_TTS_HOST=0.0.0.0 \
     BANGLA_TTS_PORT=5050
 

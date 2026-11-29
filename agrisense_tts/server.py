@@ -30,11 +30,17 @@ VOICE_PATH = os.environ.get("PIPER_VOICE", "/models/bn_BD-google-medium.onnx")
 PORT = int(os.environ.get("BANGLA_TTS_PORT", "5050"))
 HOST = os.environ.get("BANGLA_TTS_HOST", "127.0.0.1")
 
+# The voice is multi-speaker (16). Speaker 15 measures at a median 233 Hz, in
+# the adult female range, which is what the app promises. 12 is higher (256 Hz)
+# and reads younger; 0-14 are male or ambiguous. Change this one value to move
+# the whole app to another voice.
+SPEAKER_ID = int(os.environ.get("PIPER_SPEAKER", "15"))
+
 # The API caps a treatment at 1800 characters; leave room for the envelope.
 MAX_BODY = 64000
 MAX_CHARS = 2000
 
-from piper import PiperVoice  # noqa: E402
+from piper import PiperVoice, SynthesisConfig  # noqa: E402
 
 # ONNX Runtime sessions are not safe to drive from two threads at once.
 _lock = threading.Lock()
@@ -57,7 +63,7 @@ def synthesize(text):
     with _lock:
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:
-            _voice.synthesize_wav(text, wav)
+            _voice.synthesize_wav(text, wav, syn_config=SynthesisConfig(speaker_id=SPEAKER_ID))
             frames = wav.getnframes()
             rate = wav.getframerate()
         return buffer.getvalue(), (frames / float(rate) if rate else 0.0)
@@ -109,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "audio_base64": base64.b64encode(audio).decode("ascii"),
                     "mime_type": "audio/wav",
-                    "voice": "bn_BD-google-medium",
+                    "voice": "bn_BD-google-medium#%d" % SPEAKER_ID,
                     "language": "bn-BD",
                     "seconds": round(seconds, 2),
                     "elapsed_seconds": round(time.time() - started, 2),
