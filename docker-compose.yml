@@ -1,0 +1,42 @@
+# Two containers, two lifecycles:
+#   api -> Node 24, speaks HTTP, scales horizontally, stateless
+#   tts -> Python 3.7 + TensorFlow 1.14, holds ~1.2 GB of models in memory,
+#          serialises synthesis behind a lock, and cannot scale by replicas alone
+#
+# Deploy on an x86-64 host with at least 2 vCPU and 4 GB RAM. The api image alone
+# fits in 512 MB; the tts image is what needs the memory.
+#
+#   docker compose up -d --build
+#   docker compose exec api npx prisma migrate deploy   # first deploy, and after migrations
+#
+# Note: the runtime image ships without the Prisma CLI (dev dependency), so run
+# migrations from a build-stage container or from CI:
+#   docker build --target build -t agrisense-api:build .
+#   docker run --rm --env-file .env agrisense-api:build npx prisma migrate deploy
+
+services:
+  api:
+    build: .
+    image: agrisense-api
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Service name on the compose network, not localhost.
+      BANGLA_TTS_URL: http://tts:5050
+    ports:
+      - "3000:3000"
+    depends_on:
+      tts:
+        condition: service_healthy
+    restart: unless-stopped
+
+  tts:
+    build: ./agrisense_tts
+    image: agrisense-tts
+    platform: linux/amd64
+    # No ports: only the api container may reach the sidecar.
+    restart: unless-stopped
+    # TensorFlow 1.14 plus both loaded checkpoints; below this the kernel kills it
+    # during the first synthesis instead of at startup, which looks like a timeout.
+    mem_limit: 3g

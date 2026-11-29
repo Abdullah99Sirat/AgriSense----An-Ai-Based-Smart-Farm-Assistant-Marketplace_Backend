@@ -3,6 +3,11 @@
 
 generator client {
   provider = "prisma-client-js"
+  // "native" covers local Windows development; the Debian target is what the
+  // container runs. It has to be explicit: the slim Node image has no openssl
+  // binary, so generate cannot detect the runtime and otherwise emitted a
+  // 1.1.x engine that fails to load on Debian 12's OpenSSL 3.
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {
