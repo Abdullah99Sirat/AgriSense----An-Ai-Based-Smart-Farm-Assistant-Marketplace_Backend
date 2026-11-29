@@ -5,8 +5,12 @@
 #          replicas alone
 #
 # Deploy on amd64 or arm64: onnxruntime ships wheels for both, so the sidecar no
-# longer needs the amd64 pin the TensorFlow 1.14 build required. Give the host at
-# least 1 vCPU and 1 GB RAM for the sidecar; the api image fits in 512 MB.
+# longer needs the amd64 pin the TensorFlow 1.14 build required.
+#
+# Size the host for the whole stack, not for the sidecar alone: the api image
+# fits in 512 MB, the sidecar is capped at 1 GB, and Docker plus the OS need
+# their own headroom. 2 GB RAM is a working minimum for a single host; 2 vCPU
+# and 4 GB is comfortable once real traffic hits the API.
 #
 #   docker compose up -d --build
 #   docker compose exec api npx prisma migrate deploy   # first deploy, and after migrations
