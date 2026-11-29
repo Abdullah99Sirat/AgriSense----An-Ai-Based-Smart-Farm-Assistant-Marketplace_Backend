@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+
+  path_filters:
+    - "!package-lock.json"
+    - "!**/__pycache__/**"
+    - "!**/*.log"
+    - "!uploads/**"
+
+  path_instructions:
+    - path: "src/routes/**"
+      instructions: >
+        Express routes. Every mutating route needs auth middleware before the
+        handler and schema validation on the body. Flag handlers that trust
+        req.body, req.params or req.query without validation.
+    - path: "src/controllers/**"
+      instructions: >
+        Flag unhandled promise rejections (async handlers with no try/catch and
+        no next(err)) and responses that leak internal error details.
+    - path: "src/middleware/**"
+      instructions: >
+        Auth and rate-limit code. Flag any branch that calls next() before the
+        token is verified, and any permission check that trusts a role sent by
+        the client.
+    - path: "src/services/**"
+      instructions: >
+        External integrations (Gemini, Firebase, storage, weather, RSS). Flag
+        missing request timeouts, network failures with no error path, and API
+        keys or tokens that could reach a log line.
+    - path: "prisma/**"
+      instructions: >
+        Flag destructive migrations (dropped columns or tables) and missing
+        indexes on foreign keys.
