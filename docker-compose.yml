@@ -59,9 +59,13 @@ services:
 
 networks:
   # Private link between the API and the sidecar. `internal: true` removes the
-  # default route, so the sidecar cannot reach the internet and nothing outside
-  # this compose project can reach it — the only traffic it sees is the API's.
-  # TensorFlow 1.14 carries a long CVE list that cannot be patched away, and this
-  # is what keeps those code paths off any attacker-reachable surface.
+  # default route, so the sidecar has no egress: it cannot call out, fetch a
+  # payload, or phone home. TensorFlow 1.14 carries a CVE list that cannot be
+  # patched away, and this keeps those code paths off the internet.
+  #
+  # It is not host isolation. On Linux the host can still reach a container IP
+  # on an internal network, and containers can reach host services through the
+  # gateway. What it guarantees is that the sidecar is unreachable from outside
+  # the host and cannot initiate outbound traffic.
   ttsnet:
     internal: true
