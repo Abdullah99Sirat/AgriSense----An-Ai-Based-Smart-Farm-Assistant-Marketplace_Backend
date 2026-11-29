@@ -28,7 +28,11 @@ services:
       - "3000:3000"
     depends_on:
       tts:
-        condition: service_healthy
+        # Not service_healthy: the sidecar needs ~20 s to load both checkpoints
+        # and may never report healthy on a small host. The API treats it as
+        # optional and falls back to Google, so gating startup on it would take
+        # the whole backend down for a degraded speech path.
+        condition: service_started
     restart: unless-stopped
 
   tts:

@@ -41,6 +41,9 @@ const DISK_CACHE_MAX_FILES = 2000;
 /// slow answer: it is the app falling back to a voice that cannot read Bangla at
 /// all, so the budget covers the worst case the endpoint accepts.
 const LOCAL_TIMEOUT_MS = 600_000;
+/// Google answers a short synthesis in well under a second; this only exists so
+/// a stalled connection cannot outlive the request that started it.
+const GOOGLE_TIMEOUT_MS = 30_000;
 
 interface VoiceChoice {
   name: string;
@@ -55,6 +58,8 @@ interface CacheEntry {
 
 const voiceByLanguage = new Map<string, VoiceChoice | null>();
 const memCache = new Map<string, CacheEntry>();
+/// True while one sidecar synthesis is running; see synthesizeWithSidecar.
+let sidecarBusy = false;
 
 function apiKey(): string {
   return (env.GOOGLE_TTS_API_KEY ?? '').trim();
@@ -169,6 +174,7 @@ async function pickVoice(languageCode: string, key: string): Promise<VoiceChoice
 
   const response = await fetch(
     `${TTS_BASE}/voices?languageCode=${encodeURIComponent(languageCode)}&key=${encodeURIComponent(key)}`,
+    { signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) },
   );
   if (!response.ok) {
     const detail = await response.text();
@@ -206,6 +212,16 @@ async function synthesizeWithSidecar(text: string, language: string): Promise<Ca
   const base = sidecarUrl();
   if (!base || language !== 'bn-BD') return null;
 
+  // The sidecar serialises inference behind a single lock, so a second request
+  // would spend its entire budget waiting and then time out — holding a socket
+  // and a client for ten minutes to return nothing. Let it fall through to the
+  // cloud voice instead of queueing behind the first.
+  if (sidecarBusy) {
+    console.info('[TTS] sidecar busy, using the cloud voice for this request');
+    return null;
+  }
+  sidecarBusy = true;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
   try {
@@ -242,6 +258,7 @@ async function synthesizeWithSidecar(text: string, language: string): Promise<Ca
     console.warn(`[TTS] sidecar unavailable (${reason})`);
     return null;
   } finally {
+    sidecarBusy = false;
     clearTimeout(timer);
   }
 }
@@ -339,6 +356,7 @@ export async function synthesizeSpeech(
   const response = await fetch(`${TTS_BASE}/text:synthesize?key=${encodeURIComponent(key)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
     body: JSON.stringify({
       input: { text: clean },
       voice: { languageCode: voice.languageCode, name: voice.name },

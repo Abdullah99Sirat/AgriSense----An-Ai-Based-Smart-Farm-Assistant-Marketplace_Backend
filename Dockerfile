@@ -8,6 +8,13 @@
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 
+# Prisma's engine needs OpenSSL. The runtime stage installs it below; the build
+# stage needs it too, because `prisma migrate deploy` is documented as running
+# from this target.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY package.json package-lock.json ./
 RUN npm ci
 
