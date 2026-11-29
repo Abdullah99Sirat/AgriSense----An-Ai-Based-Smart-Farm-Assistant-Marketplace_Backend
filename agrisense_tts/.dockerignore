@@ -1,0 +1,9 @@
+# Local artifacts only. server.py and requirements.txt MUST stay in the context:
+# they are what the image copies.
+# Never bake a local checkout or interpreter into the image; the Dockerfile
+# clones the model and downloads the weights itself.
+model1
+model2
+.venv
+__pycache__
+*.pyc

@@ -1,0 +1,18 @@
+node_modules
+dist
+test
+uploads
+.env
+.env.*
+!.env.example
+*.log
+
+# Data/tooling folder: the API reads the compiled knowledge base from Postgres,
+# not from these files.
+agrisense_ai
+
+# The sidecar has its own context and image.
+agrisense_tts
+
+.git
+.gitignore

@@ -36,6 +36,14 @@ const MEM_CACHE_LIMIT = 200;
 const DISK_CACHE_DIR = path.join(process.cwd(), 'tts_cache');
 /// Maximum number of .mp3 files to keep on disk (oldest by mtime are evicted).
 const DISK_CACHE_MAX_FILES = 2000;
+/// The local sidecar runs Griffin-Lim on a CPU at roughly 0.25 s per character,
+/// so a full 1800-character treatment needs minutes. Timing out here is not a
+/// slow answer: it is the app falling back to a voice that cannot read Bangla at
+/// all, so the budget covers the worst case the endpoint accepts.
+const LOCAL_TIMEOUT_MS = 600_000;
+/// Google answers a short synthesis in well under a second; this only exists so
+/// a stalled connection cannot outlive the request that started it.
+const GOOGLE_TIMEOUT_MS = 30_000;
 
 interface VoiceChoice {
   name: string;
@@ -50,9 +58,17 @@ interface CacheEntry {
 
 const voiceByLanguage = new Map<string, VoiceChoice | null>();
 const memCache = new Map<string, CacheEntry>();
+/// True while one sidecar synthesis is running; see synthesizeWithSidecar.
+let sidecarBusy = false;
 
 function apiKey(): string {
   return (env.GOOGLE_TTS_API_KEY ?? '').trim();
+}
+
+/// An empty value disables the sidecar, which is how a deployment without the
+/// Python service (or without its weights) skips it entirely.
+function sidecarUrl(): string {
+  return (env.BANGLA_TTS_URL ?? '').trim().replace(/\/+$/, '');
 }
 
 function unavailable(): AppError {
@@ -158,6 +174,7 @@ async function pickVoice(languageCode: string, key: string): Promise<VoiceChoice
 
   const response = await fetch(
     `${TTS_BASE}/voices?languageCode=${encodeURIComponent(languageCode)}&key=${encodeURIComponent(key)}`,
+    { signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS) },
   );
   if (!response.ok) {
     const detail = await response.text();
@@ -184,6 +201,68 @@ async function pickVoice(languageCode: string, key: string): Promise<VoiceChoice
   return choice;
 }
 
+// ─── Local sidecar ────────────────────────────────────────────────────────────
+
+/**
+ * Asks the local bangla-tts service for speech. Returns null instead of throwing
+ * so a missing or unhealthy sidecar degrades to Google rather than failing the
+ * request. Bangla only: the sidecar has no English model.
+ */
+async function synthesizeWithSidecar(text: string, language: string): Promise<CacheEntry | null> {
+  const base = sidecarUrl();
+  if (!base || language !== 'bn-BD') return null;
+
+  // The sidecar serialises inference behind a single lock, so a second request
+  // would spend its entire budget waiting and then time out — holding a socket
+  // and a client for ten minutes to return nothing. Let it fall through to the
+  // cloud voice instead of queueing behind the first.
+  if (sidecarBusy) {
+    console.info('[TTS] sidecar busy, using the cloud voice for this request');
+    return null;
+  }
+  sidecarBusy = true;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${base}/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      console.warn(`[TTS] sidecar returned ${response.status}`);
+      return null;
+    }
+    const payload = (await response.json()) as {
+      audio_base64?: string;
+      mime_type?: string;
+      voice?: string;
+      elapsed_seconds?: number;
+    };
+    if (!payload.audio_base64) {
+      console.warn('[TTS] sidecar response had no audio');
+      return null;
+    }
+    console.info(
+      `[TTS] sidecar synthesised ${text.length} chars in ${payload.elapsed_seconds ?? '?'}s`,
+    );
+    return {
+      audio: payload.audio_base64,
+      mime: payload.mime_type ?? 'audio/wav',
+      voice: payload.voice ?? 'bangla-tts',
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.name : 'unknown';
+    console.warn(`[TTS] sidecar unavailable (${reason})`);
+    return null;
+  } finally {
+    sidecarBusy = false;
+    clearTimeout(timer);
+  }
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 export interface SynthesizedSpeech {
@@ -193,17 +272,14 @@ export interface SynthesizedSpeech {
   language: string;
   /** true when the audio was served from either memory or disk cache. */
   cached: boolean;
-  /** 'memory' | 'disk' | 'api' — which tier served this response. */
-  cache_tier: 'memory' | 'disk' | 'api';
+  /** 'memory' | 'disk' | 'sidecar' | 'api' — which tier served this response. */
+  cache_tier: 'memory' | 'disk' | 'sidecar' | 'api';
 }
 
 export async function synthesizeSpeech(
   text: string,
   languageCode = 'bn-BD',
 ): Promise<SynthesizedSpeech> {
-  const key = apiKey();
-  if (!key) throw unavailable();
-
   const clean = text.trim();
   if (!clean) {
     throw new AppError(400, 'validation_error', 'Text is required', undefined, 'পড়ার জন্য লেখা দিন।');
@@ -253,11 +329,34 @@ export async function synthesizeSpeech(
     };
   }
 
-  // Tier 3: Google Cloud TTS API
+  // Tier 3a: local sidecar. No API key needed, so it also covers deployments
+  // that cannot use Google at all.
+  const local = await synthesizeWithSidecar(clean, language);
+  if (local) {
+    memCache.set(hash, local);
+    if (memCache.size > MEM_CACHE_LIMIT) {
+      const oldest = memCache.keys().next().value;
+      if (oldest !== undefined) memCache.delete(oldest);
+    }
+    writeDiskCache(hash, local);
+    return {
+      audio_base64: local.audio,
+      mime_type: local.mime,
+      voice: local.voice,
+      language,
+      cached: false,
+      cache_tier: 'sidecar',
+    };
+  }
+
+  // Tier 3b: Google Cloud TTS API
+  const key = apiKey();
+  if (!key) throw unavailable();
   const voice = await pickVoice(language, key);
   const response = await fetch(`${TTS_BASE}/text:synthesize?key=${encodeURIComponent(key)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
     body: JSON.stringify({
       input: { text: clean },
       voice: { languageCode: voice.languageCode, name: voice.name },
