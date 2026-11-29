@@ -49,6 +49,14 @@ RUN git clone --depth 1 "$MODEL_REPO" /models/bangla-tts \
 
 COPY server.py /app/server.py
 
+# Run as a non-root user. The weights are read once at startup and never
+# written, so the process needs no privileges at any point — and TensorFlow
+# 1.14 is the oldest thing in this stack, so it should not hold root if it is
+# ever driven somewhere it should not be.
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+ && chown -R appuser:appuser /app /models
+USER appuser
+
 # 0.0.0.0 inside the container: the sidecar is only reachable on the compose
 # network, never published to the host.
 ENV BANGLA_TTS_DIR=/models/bangla-tts \
