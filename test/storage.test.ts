@@ -192,5 +192,27 @@ describe('storage path containment', () => {
       expect(result.storagePath).toBe(`local:${path.basename(file)}`);
       expect(result.url).toContain('/uploads/');
     });
+
+    it('rotates the uploads directory, not the working directory', async () => {
+      // The fallback used to derive its rotation target from
+      // `path.dirname(filePath)`, which for a bare filename is the working
+      // directory. A stale file in the real uploads directory proves which one
+      // it actually trimmed.
+      const stale = path.join(dir, 'stale.jpg');
+      fs.writeFileSync(stale, 'x');
+      const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      fs.utimesSync(stale, old, old);
+
+      // A bare filename: `path.dirname` of this is the working directory, which
+      // is the wrong place to trim.
+      fs.writeFileSync(path.join(dir, 'scan.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0x00]));
+
+      const result = await uploadCropScanImage('scan.jpg', 'leaf.jpg', 'image/jpeg', {
+        uploadsDir: dir,
+      });
+
+      expect(result.storagePath).toBe('local:scan.jpg');
+      expect(fs.existsSync(stale)).toBe(false);
+    });
   });
 });

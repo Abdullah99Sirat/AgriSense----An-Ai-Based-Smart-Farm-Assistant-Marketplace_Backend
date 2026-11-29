@@ -183,7 +183,10 @@ export function readUploadedFile(
   const resolved = path.resolve(base, filePath);
   // `..foo` is a legal filename inside the directory; `../foo` is not. Requiring
   // the separator after the base keeps a sibling like `uploads-evil` out too.
-  if (!resolved.startsWith(`${base}${path.sep}`) || !fs.existsSync(resolved)) {
+  // A filesystem root already ends in one, so appending another would build `//`
+  // and reject every child of it.
+  const prefix = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+  if (!resolved.startsWith(prefix) || !fs.existsSync(resolved)) {
     throw new AppError(400, 'validation_error', 'Uploaded image is missing', undefined, 'ছবিটি পাওয়া যায়নি।');
   }
   return fs.readFileSync(resolved);
@@ -204,7 +207,8 @@ export function cleanupTempFile(
   const base = path.resolve(dir);
   const resolved = path.resolve(base, filePath);
   // See readUploadedFile for why this is inline rather than a shared helper.
-  if (!resolved.startsWith(`${base}${path.sep}`)) return false;
+  const prefix = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+  if (!resolved.startsWith(prefix)) return false;
   try {
     if (fs.existsSync(resolved)) {
       fs.unlinkSync(resolved);
@@ -246,7 +250,8 @@ export function rotateLocalUploads(options: {
       if (!entry.isFile()) continue;
       const fullPath = path.resolve(base, entry.name);
       // See readUploadedFile for why this is inline rather than a shared helper.
-      if (!fullPath.startsWith(`${base}${path.sep}`)) continue;
+      const prefix = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+      if (!fullPath.startsWith(prefix)) continue;
       entries.push({ fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs });
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
