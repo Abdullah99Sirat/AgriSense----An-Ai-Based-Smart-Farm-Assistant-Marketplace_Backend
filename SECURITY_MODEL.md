@@ -44,10 +44,10 @@ The owner named all of these as critical:
 
 ## 4. Attacker profiles that matter
 
-The owner says anyone on the internet can create an account through public sign-up. The relevant attackers are:
+The owner says anyone on the internet can create an account through public sign-up. Every self-registered account, farmers included, starts `PENDING` (`register` in `authController.ts`) and needs admin approval before `requireActiveAccount` lets it through. The relevant attackers are:
 1. **Anonymous internet attacker:** credential stuffing and brute force on login, enumeration, abuse of public product endpoints.
-2. **Self-registered farmer (ACTIVE):** IDOR on orders, diagnoses and vendors; order and price manipulation; AI/TTS quota abuse.
-3. **Self-registered vendor or expert still PENDING:** tries to act before approval.
+2. **Approved farmer (self-registered, then made ACTIVE by an admin):** IDOR on orders, diagnoses and vendors; order and price manipulation; AI/TTS quota abuse.
+3. **Self-registered farmer, vendor or expert still PENDING:** tries to act before approval.
 4. **Approved vendor:** reads other vendors' orders, customers or payouts; tampers with prices; reads farmer PII beyond their own customers.
 5. **Approved expert:** writes harmful advice into the knowledge base or news, touches other experts' content, or escalates.
 6. **Stolen device or token holder:** misuse of refresh tokens.
@@ -75,24 +75,24 @@ The owner says anyone on the internet can create an account through public sign-
 
 **Authorization and tenant isolation (CWE-639, CWE-285, CWE-862)**
 - Role and status are gated per router with `requireActiveAccount` + `requireRole(...)` (`src/middleware/authMiddleware.ts`). Routers that only use `authenticateToken` (`userRoutes`, `dashboardRoutes`, `/auth/password/change`) must expose only the caller's own data, so a PENDING user stays harmless.
-- Every lookup by `req.params.id` must also scope by owner: the farmer's `userId` (e.g. `getOrder` uses `findFirst({ id, userId })`), the vendor's `vendorId` (vendor orders, products, customer notes), or the expert's id (articles, plans, bookings). `findUnique({ where: { id } })` followed by an update, with no owner check, is the anti-pattern.
+- Every lookup by `req.params.id` must also scope by owner: the farmer's `userId` (e.g. `getOrder` uses `findFirst({ id, userId })`), the vendor's `vendorId` (vendor orders, products, customer notes), or the expert's id (articles, plans, bookings). Exception: diagnosis review is a shared queue. Any ACTIVE expert may review any `PENDING_REVIEW` case (`reviewDiagnosis` checks status, not ownership), and that is intended. `findUnique({ where: { id } })` followed by an update, with no owner check, is the anti-pattern.
 - Vendor views of customers expose only farmers who ordered from that vendor.
 - `ADMIN` is reachable only through `adminRoutes` (`requireRole('ADMIN')`). `registerSchema` must keep `admin` out of its role enum. `updateMyProfile` must keep whitelisting fields (`name`, `district`, `farmSize`, `businessName`, `specialization`) and never spread `req.body` into Prisma `data`.
 
 **Business logic: orders and payouts (CWE-840, CWE-20)**
-- Order prices, totals and commission are computed server-side from `Product` rows and `PLATFORM_COMMISSION_PERCENT` (`orderController.createOrder`), never taken from the client. Stock changes and status transitions run in a transaction with conditional updates. Only the owning vendor may change an order's status, and only along valid transitions.
+- Order prices, totals and commission are computed server-side from `Product` rows and `PLATFORM_COMMISSION_PERCENT` (`orderController.createOrder`), never taken from the client. Vendor commission and pending payout figures are derived separately from order line subtotals and `PLATFORM_COMMISSION_PERCENT` (`vendorController.getVendorBusiness`). Order status follows valid transitions only: the owning vendor moves orders forward, and the owning farmer may only cancel their own `PENDING` order (`cancelOrder`). Stock changes and status transitions should run in a transaction with conditional updates (a stock predicate on the decrement, a status predicate on the update). **Gap:** `createOrder` checks stock outside the transaction and decrements it unconditionally, and `cancelOrder` checks status before its transaction.
 
 **Injection (CWE-89)**
 - Use Prisma's query builder or tagged `$queryRaw`/`$executeRaw` templates, which parameterise; see `expertController` and `rag/retrieval.ts`. `$queryRawUnsafe`/`$executeRawUnsafe` and `Prisma.raw` with user input are banned. None are present today.
 
 **SSRF and egress (CWE-918)**
-- Outbound URLs come only from server config: `RSS_FEEDS`, Gemini, TTS, weather and Supabase base URLs. `POST /api/expert/sources/suggest` stores a suggested URL, and that URL must not be fetched until an admin adds it to config. Storage references are signed only when they match the Supabase public marker (`storageService`).
+- Outbound URLs come only from server config: `RSS_FEEDS`, Gemini, TTS, weather and Supabase base URLs. `POST /api/expert/sources/suggest` stores a suggested URL, and that URL must not be fetched until an admin adds it to config. In `resolveCropScanImage` (`storageService`), an HTTP reference is signed only when it contains the Supabase public marker; any other external URL returns no image in production. A stored `bucket/object` path is signed directly. Such paths must only ever be written by the server, never taken from a client.
 
 **File upload and path handling (CWE-434, CWE-22)**
 - Uploads go through multer with a random filename and a 10 MB limit. The stored type comes from `sniffImageMime`. Objects use server-generated paths in a private bucket. `localName` takes `path.basename` of references. Local temp files are deleted after a remote upload.
 
 **AI safety and cost (CWE-770)**
-- AI/voice routes are FARMER-only with `aiLimiter`. Diagnoses below 0.70 confidence withhold the disease, and blocked measures are filtered. Only ACTIVE experts can change the knowledge base and news; only experts/admins publish. Prompt injection into Gemini answers on its own is accepted risk (owner decision).
+- AI/voice routes are FARMER-only with `aiLimiter`. Diagnoses below 0.70 confidence withhold the disease, and blocked measures are filtered. Only ACTIVE experts can change the knowledge base. News is authored by ACTIVE experts and admins (`POST /api/news`, `requireRole('ADMIN', 'EXPERT')`), and `createNews` lets either publish directly; RSS ingest is admin-only. Prompt injection into Gemini answers on its own is accepted risk (owner decision).
 
 **Secrets and crypto (CWE-798, CWE-321, CWE-312)**
 - Secrets live only in the PaaS environment, validated by `src/config/env.ts` (`JWT_SECRET` ≥ 32 characters). Nothing secret is committed, logged, or compiled into the Flutter app. Refresh tokens are stored only as sha256 hashes.
