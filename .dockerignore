@@ -7,9 +7,16 @@ uploads
 !.env.example
 *.log
 
-# Data/tooling folder: the API reads the compiled knowledge base from Postgres,
-# not from these files.
-agrisense_ai
+# The API reads the corpus and the dialect lexicon from disk at request time
+# (src/services/rag/corpus.ts, src/services/dialectService.ts), so those files
+# must ship. The raw datasets, the pre-embedded chunks and the Python tooling
+# are build-time only and stay out of the image.
+agrisense_ai/data/local language dataset
+agrisense_ai/data/raw
+agrisense_ai/data/embedded_chunks.json
+agrisense_ai/data/*.py
+agrisense_ai/**/__pycache__
+agrisense_ai/**/*.pyc
 
 # The sidecar has its own context and image.
 agrisense_tts

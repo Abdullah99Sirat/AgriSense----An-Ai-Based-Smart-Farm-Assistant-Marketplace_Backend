@@ -46,6 +46,14 @@ COPY --from=build /app/dist ./dist
 # in a one-off container against the same build.
 COPY prisma ./prisma
 
+# Runtime data read from disk, not from Postgres: the RAG corpus (disease ids and
+# the prompt catalog) and the dialect lexicon. Without these the diagnosis path
+# throws `Knowledge corpus not found` and answers 500. Named individually rather
+# than copied as a directory so a rename fails the build instead of the first
+# diagnosis. See .dockerignore for the build-time datasets kept out.
+COPY agrisense_ai/data/agrisense_knowledge_base.json ./agrisense_ai/data/
+COPY agrisense_ai/data/dialect_lexicon.json ./agrisense_ai/data/
+
 # Local image uploads are a development fallback; production uses Supabase.
 RUN mkdir -p uploads && chown -R node:node /app
 USER node
