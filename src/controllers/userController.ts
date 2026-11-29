@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db';
+import { parseVoiceGender } from '../lib/voice';
 import { AppError } from '../lib/errors';
 import { publicUserSelect, toPublicUser } from '../lib/serializers';
 import { AuthRequest } from '../middleware/authMiddleware';
@@ -22,7 +23,7 @@ export const updateMyProfile = async (req: AuthRequest, res: Response): Promise<
   const userId = req.user?.id;
   if (!userId) throw new AppError(401, 'unauthenticated', 'Authentication required');
 
-  const { name, district, farmSize, businessName, specialization } = req.body;
+  const { name, district, farmSize, businessName, specialization, voiceGender } = req.body;
 
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw new AppError(404, 'not_found', 'User not found');
@@ -33,6 +34,7 @@ export const updateMyProfile = async (req: AuthRequest, res: Response): Promise<
       data: {
         ...(name !== undefined ? { name } : {}),
         ...(district !== undefined ? { location: district } : {}),
+        ...(voiceGender !== undefined ? { voiceGender: parseVoiceGender(voiceGender) } : {}),
       },
     });
 
