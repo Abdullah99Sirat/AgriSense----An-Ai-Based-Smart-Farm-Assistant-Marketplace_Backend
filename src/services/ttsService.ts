@@ -292,6 +292,19 @@ async function synthesizeWithSidecar(
       body: JSON.stringify({ text, gender }),
       signal: controller.signal,
     });
+    if (response.status === 422) {
+      // The sidecar understood the text and produced nothing: nothing to speak.
+      // Falling through to Google would spend a request to learn the same thing,
+      // and without a key the app would be told "speech unavailable" instead of
+      // "this text cannot be read".
+      throw new AppError(
+        422,
+        'tts_empty',
+        'This text could not be read aloud',
+        undefined,
+        'এই লেখাটি পড়ে শোনানো যাচ্ছে না।',
+      );
+    }
     if (!response.ok) {
       console.warn(`[TTS] sidecar returned ${response.status}`);
       return null;
@@ -323,6 +336,9 @@ async function synthesizeWithSidecar(
       gender: served,
     };
   } catch (error) {
+    // A 422 is an answer about the text, not a failure of the sidecar, so it
+    // must reach the caller instead of being flattened into "unavailable".
+    if (error instanceof AppError) throw error;
     const reason = error instanceof Error ? error.name : 'unknown';
     console.warn(`[TTS] sidecar unavailable (${reason})`);
     return null;

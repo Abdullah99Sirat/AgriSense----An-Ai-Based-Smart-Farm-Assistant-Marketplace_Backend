@@ -77,19 +77,46 @@ def _load():
     return PiperVoice.load(VOICE_PATH, config_path=VOICE_PATH + ".json")
 
 
+class EmptySynthesis(RuntimeError):
+    """The engine produced no playable audio for the text it was given."""
+
+
 def synthesize(text, speaker_id):
     """Returns (wav bytes, duration in seconds) for the given text.
 
-    The duration is read from the written stream rather than derived from the
-    byte count: that would count the header and assume the sample rate.
+    Duration is measured from the finished WAV, never from the writer: a
+    Wave_write has no frame rate until its first frame, so asking it raised
+    `wave.Error: frame rate not set`.
+
+    A text the phonemiser yields nothing for leaves the writer without a header
+    at all, and closing it then raised `# channels not specified`, turning a
+    silent voice into a 500 traceback. Closing is guarded, and both an empty
+    buffer and a valid zero-frame clip are reported as EmptySynthesis so the
+    caller can say what happened instead of serving an unplayable clip.
     """
     with _lock:
         buffer = io.BytesIO()
-        with wave.open(buffer, "wb") as wav:
+        wav = wave.open(buffer, "wb")
+        try:
             _voice.synthesize_wav(text, wav, syn_config=SynthesisConfig(speaker_id=speaker_id))
-            frames = wav.getnframes()
-            rate = wav.getframerate()
-        return buffer.getvalue(), (frames / float(rate) if rate else 0.0)
+        finally:
+            try:
+                wav.close()
+            except wave.Error:
+                # Nothing was written, so there is no header to close. The
+                # empty buffer is handled below with a real error.
+                pass
+        data = buffer.getvalue()
+
+    if not data:
+        raise EmptySynthesis("the engine produced no audio for this text")
+
+    with wave.open(io.BytesIO(data), "rb") as wav:
+        frames = wav.getnframes()
+        rate = wav.getframerate()
+    if frames <= 0:
+        raise EmptySynthesis("the produced clip has no frames")
+    return data, frames / float(rate)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,6 +182,9 @@ class Handler(BaseHTTPRequestHandler):
                     "elapsed_seconds": round(time.time() - started, 2),
                 },
             )
+        except EmptySynthesis:
+            # A real answer, not a crash: the text could not be spoken.
+            self._json(422, {"error": "empty_synthesis"})
         except Exception:
             traceback.print_exc()
             self._json(500, {"error": "synthesis_failed"})
