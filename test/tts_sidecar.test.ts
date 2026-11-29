@@ -12,6 +12,8 @@ import { synthesizeSpeech } from '../src/services/ttsService';
 describe('speech fallback chain', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
   it('passes a 422 from the sidecar through instead of reporting 503', async () => {
@@ -27,22 +29,43 @@ describe('speech fallback chain', () => {
     expect((error as AppError).code).toBe('tts_empty');
   });
 
-  it('still falls through to the cloud voice when the sidecar is unreachable', async () => {
+  it('actually reaches the cloud voice when the sidecar is unreachable', async () => {
+    // A fresh module so the API key is read after stubEnv, and a text no other
+    // test uses so the disk cache cannot answer for the network.
+    vi.stubEnv('GOOGLE_TTS_API_KEY', 'test-key');
+    vi.resetModules();
+
+    const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => {
-        throw new Error('ECONNREFUSED');
+      vi.fn(async (input: unknown) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.includes('127.0.0.1:5050')) throw new Error('ECONNREFUSED');
+        if (url.includes('/voices')) {
+          return new Response(
+            JSON.stringify({
+              voices: [{ name: 'bn-BD-Standard-A', languageCodes: ['bn-BD'], ssmlGender: 'FEMALE' }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes(':synthesize')) {
+          return new Response(
+            JSON.stringify({ audioContent: Buffer.from('fake-mp3-bytes').toString('base64') }),
+            { status: 200 },
+          );
+        }
+        throw new Error(`unexpected fetch: ${url}`);
       }),
     );
 
-    // No Google credentials in the test environment, so the chain ends at the
-    // "unavailable" error — which is the point: an unreachable sidecar is not
-    // the same thing as unreadable text.
-    const error = await synthesizeSpeech('আপনার ধানে ব্লাস্ট রোগ হয়েছে।', 'bn-BD', 'FEMALE').catch(
-      (e: unknown) => e,
-    );
+    const { synthesizeSpeech: fresh } = await import('../src/services/ttsService.js');
+    const result = await fresh(`আপনার ধানে রোগ হয়েছে ${Date.now()}.`, 'bn-BD', 'FEMALE');
 
-    expect(error).toBeInstanceOf(AppError);
-    expect((error as AppError).statusCode).toBe(503);
+    expect(calls.some((u) => u.includes('127.0.0.1:5050'))).toBe(true);
+    expect(calls.some((u) => u.includes('texttospeech.googleapis.com'))).toBe(true);
+    expect(result.voice).toBe('bn-BD-Standard-A');
+    expect(result.audio_base64).toBe(Buffer.from('fake-mp3-bytes').toString('base64'));
   });
 });
