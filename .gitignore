@@ -18,3 +18,6 @@ uploads/
 
 # TTS disk cache — synthesised MP3s keyed by SHA-256; excluded from VCS
 tts_cache/
+
+# Private security notes (agent-facing). Kept out of the public repo.
+.ai/

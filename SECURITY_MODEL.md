@@ -2,6 +2,8 @@
 
 Scope: `Bee92-exe/AgriSense----An-Ai-Based-Smart-Farm-Assistant-Marketplace_Backend` (Express 5 + Prisma/PostgreSQL API) and `..._Frontend` (Flutter client). Neither repo has a security model file. No infrastructure repository: per the owner, the API runs on a PaaS (Render/Railway/Vercel class) with Supabase (Postgres + Storage), and there is no IaC. Deployment facts below come from the code (`src/config/env.ts`, `src/app.ts`) and that answer.
 
+> Known weaknesses and accepted risks are tracked privately in `.ai/security-gaps.md`, which is not committed. Ask the owner for the current copy: this file is the design, not the to-do list.
+
 ## 1. System overview and trust boundaries
 
 | Component | Code | Notes |
@@ -80,7 +82,7 @@ The owner says anyone on the internet can create an account through public sign-
 - `ADMIN`-only routes are the ones under `adminRoutes` plus `POST /api/news/ingest` in `newsRoutes`, all gated by `requireRole('ADMIN')`. `registerSchema` must keep `admin` out of its role enum. `updateMyProfile` must keep whitelisting fields (`name`, `district`, `farmSize`, `businessName`, `specialization`) and never spread `req.body` into Prisma `data`.
 
 **Business logic: orders and payouts (CWE-840, CWE-20)**
-- Order prices and totals are computed server-side from `Product` rows (`orderController.createOrder`), never taken from the client. Commission is not recorded on the order: `vendorController.getVendorBusiness` derives it from 30-day revenue and `PLATFORM_COMMISSION_PERCENT`, and pending payout is gross eligible sales minus the `PAID` payouts among the vendor's 24 newest payout records, floored at zero, with no commission deducted. **Gap:** a vendor with more than 24 payouts sees older paid payouts ignored, so the pending balance is overstated. Order status follows valid transitions only: the owning vendor moves orders forward, and the owning farmer may only cancel their own `PENDING` order (`cancelOrder`). Stock changes and status transitions should run in a transaction with conditional updates (a stock predicate on the decrement, a status predicate on the update). **Gap:** `createOrder` checks stock outside the transaction and decrements it unconditionally, and both `cancelOrder` and the vendor's `updateOrderStatus` check the current status before their transaction, then write without requiring that status.
+- Order prices and totals are computed server-side from `Product` rows (`orderController.createOrder`), never taken from the client. Commission is not recorded on the order: `vendorController.getVendorBusiness` derives it from 30-day revenue and `PLATFORM_COMMISSION_PERCENT`, and pending payout is gross eligible sales minus the `PAID` payouts among the vendor's 24 newest payout records, floored at zero, with no commission deducted. Order status must follow valid transitions only: the owning vendor moves orders forward, and the owning farmer may only cancel their own `PENDING` order (`cancelOrder`). Stock changes and status transitions should run in a transaction with conditional updates (a stock predicate on the decrement, a status predicate on the update).
 
 **Injection (CWE-89)**
 - Use Prisma's query builder or tagged `$queryRaw`/`$executeRaw` templates, which parameterise; see `expertController` and `rag/retrieval.ts`. `$queryRawUnsafe`/`$executeRawUnsafe` and `Prisma.raw` with user input are banned. None are present today.
@@ -99,16 +101,13 @@ The owner says anyone on the internet can create an account through public sign-
 
 **Mobile client (MASVS-STORAGE, MASVS-NETWORK)**
 - Tokens stay in `flutter_secure_storage`. The `SharedPreferences` fallback in `token_store.dart` must not hold tokens on Android/iOS release builds.
-- Release builds must set `API_BASE_URL` to an HTTPS URL. The default `http://10.0.2.2:3000/api` / `http://127.0.0.1:3000/api` is for development only. **Gap:** nothing enforces HTTPS in release builds.
+- Release builds must set `API_BASE_URL` to an HTTPS URL. The default `http://10.0.2.2:3000/api` / `http://127.0.0.1:3000/api` is for development only.
 
-## 7. Out of scope / accepted risk (owner decisions)
+## 7. Scope boundaries
 
-- Prompt injection into Gemini answers by itself is accepted risk. It still counts if it leads to data exposure, an authz bypass, or DB/tool actions.
-- The Flutter web build (`web/`) is not shipped. Web-only issues are out of scope.
-- Dev-only paths: the `/uploads` static route (not mounted in production), `lib/data/mock` and mock repositories, `prisma/seed*.ts`, and `agrisense_ai/` data scripts.
+This document describes the design: trust boundaries, controls and invariants.
 
-## 8. Open questions
-
-- Which PaaS, and is TLS terminated there with HTTP redirected to HTTPS?
-- Is the Supabase bucket confirmed private, and is the service-role key used only on the server?
-- How is the first ADMIN promoted (manual DB update)?
+Accepted risks, known weaknesses and the open deployment questions are tracked
+privately in `.ai/security-gaps.md`, which is not committed. Ask the owner for the
+current copy rather than assuming that the absence of a weakness here means there
+is none.
