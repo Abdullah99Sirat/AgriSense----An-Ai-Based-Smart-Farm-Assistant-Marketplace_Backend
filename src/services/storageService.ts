@@ -164,49 +164,29 @@ export function localUploadsDir(): string {
 }
 
 /**
- * Resolves [candidate] against [dir], or null unless it names a file inside it.
- *
- * Every path this service touches is one multer generated or one it generated
- * itself, so an escape should be impossible today. The check is here so that
- * stays true if a caller ever passes something it did not build: without it, a
- * future `req.query.path` reaching this code would be a traversal.
- *
- * Exported so the containment rule itself can be tested directly.
- */
-export function resolveWithin(dir: string, candidate: string): string | null {
-  const base = path.resolve(dir);
-  const resolved = path.resolve(base, candidate);
-  const relative = path.relative(base, resolved);
-  // `..foo` is a legal filename inside the directory; `../foo` is not. Comparing
-  // against `..` plus a separator keeps the two apart.
-  if (
-    relative === '' ||
-    relative === '..' ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  ) {
-    return null;
-  }
-  return resolved;
-}
-
-/**
  * Reads a temporary upload, refusing anything outside the uploads directory.
  *
  * multer hands back a path it generated, but it reaches this service through a
  * controller argument, so the path is re-checked at the point of use rather than
  * trusted across the boundary.
+ *
+ * The check is written out here rather than factored into a helper on purpose:
+ * CodeQL's path-injection query only recognises a containment guard that sits in
+ * the same function as the filesystem call, and a shared helper reads as
+ * "unchecked" to it. Same reasoning in cleanupTempFile and rotateLocalUploads.
  */
 export function readUploadedFile(
   filePath: string,
   options: { uploadsDir?: string } = {},
 ): Buffer {
-  const dir = options.uploadsDir ?? localUploadsDir();
-  const safe = resolveWithin(dir, filePath);
-  if (!safe || !fs.existsSync(safe)) {
+  const base = path.resolve(options.uploadsDir ?? localUploadsDir());
+  const resolved = path.resolve(base, filePath);
+  // `..foo` is a legal filename inside the directory; `../foo` is not. Requiring
+  // the separator after the base keeps a sibling like `uploads-evil` out too.
+  if (!resolved.startsWith(`${base}${path.sep}`) || !fs.existsSync(resolved)) {
     throw new AppError(400, 'validation_error', 'Uploaded image is missing', undefined, 'ছবিটি পাওয়া যায়নি।');
   }
-  return fs.readFileSync(safe);
+  return fs.readFileSync(resolved);
 }
 
 /**
@@ -221,11 +201,13 @@ export function cleanupTempFile(
   dir: string = localUploadsDir(),
 ): boolean {
   if (!filePath) return false;
-  const safe = resolveWithin(dir, filePath);
-  if (!safe) return false;
+  const base = path.resolve(dir);
+  const resolved = path.resolve(base, filePath);
+  // See readUploadedFile for why this is inline rather than a shared helper.
+  if (!resolved.startsWith(`${base}${path.sep}`)) return false;
   try {
-    if (fs.existsSync(safe)) {
-      fs.unlinkSync(safe);
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
       return true;
     }
   } catch {
@@ -252,17 +234,19 @@ export function rotateLocalUploads(options: {
   const maxFiles = options.maxFiles ?? DEFAULT_MAX_LOCAL_UPLOADS;
   const nowMs = options.nowMs ?? Date.now();
 
-  if (!fs.existsSync(dir)) return 0;
+  const base = path.resolve(dir);
+  if (!fs.existsSync(base)) return 0;
 
   let removed = 0;
   try {
     const entries: { fullPath: string; mtimeMs: number }[] = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       // Only regular files: a symlink pointing out of the directory is not a
       // temporary scan, and following one would step outside the uploads tree.
       if (!entry.isFile()) continue;
-      const fullPath = resolveWithin(dir, entry.name);
-      if (!fullPath) continue;
+      const fullPath = path.resolve(base, entry.name);
+      // See readUploadedFile for why this is inline rather than a shared helper.
+      if (!fullPath.startsWith(`${base}${path.sep}`)) continue;
       entries.push({ fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs });
     }
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
@@ -294,13 +278,20 @@ export function rotateLocalUploads(options: {
  * file so the app can still show it; production stores no reference rather than
  * claiming an object that is not there.
  */
-export function fallbackUpload(filePath: string): UploadResult {
+export function fallbackUpload(
+  filePath: string,
+  dir: string = localUploadsDir(),
+): UploadResult {
   const basename = path.basename(filePath);
   if (env.NODE_ENV === 'production') {
-    cleanupTempFile(filePath);
+    cleanupTempFile(filePath, dir);
     return { url: null, storagePath: '', isRemote: false, filename: basename };
   }
-  rotateLocalUploads({ uploadsDir: path.dirname(filePath) });
+  // The directory the file was read from, passed in rather than derived from
+  // `path.dirname(filePath)`: for a bare filename that yields the working
+  // directory, which is not where the uploads live, so rotation would trim the
+  // wrong folder.
+  rotateLocalUploads({ uploadsDir: dir });
   return {
     url: `${publicApiBase()}/uploads/${basename}`,
     storagePath: `local:${basename}`,
@@ -352,7 +343,7 @@ export async function uploadCropScanImage(
       );
     }
     console.warn('[StorageService] Using development storage (missing Supabase credentials)');
-    return fallbackUpload(filePath);
+    return fallbackUpload(filePath, options.uploadsDir ?? localUploadsDir());
   }
 
   const uploadUrl = `${supabaseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${encodeURIComponent(filename)}`;
