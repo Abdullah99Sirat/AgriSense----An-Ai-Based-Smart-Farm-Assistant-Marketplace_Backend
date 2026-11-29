@@ -1,32 +1,43 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { env } from '../config/env';
 import { AppError } from '../lib/errors';
 
 /**
- * Server-side speech synthesis.
+ * Server-side speech synthesis with two-tier caching.
+ *
+ * Tier 1 — in-process LRU (Map, 200 entries): instant on the same server process.
+ * Tier 2 — disk cache (tts_cache/ directory, SHA-256 keyed .mp3 files): survives
+ *           restarts; shared across worker threads; doubles as an offline fallback
+ *           when the Google Cloud TTS API is temporarily unreachable.
+ *
+ * Upgrade path: replace `readDiskCache` / `writeDiskCache` with Supabase Storage
+ * calls (bucket: "tts-cache", key: `${hash}.mp3`) to share the cache across
+ * horizontally-scaled instances and avoid any local disk dependency.
  *
  * Device TTS is not enough for this app: many Android phones in Bangladesh ship
  * with no Bangla voice, so `setLanguage('bn-BD')` silently falls back to an
- * English voice — and on desktop Chrome with no Bangla voice the engine reads
- * only the Latin words inside the sentence (BRRI, BAMIS) and drops the Bangla
- * entirely. Synthesising on the server gives every phone the same Bangla voice.
+ * English voice. Synthesising on the server gives every phone the same Bangla
+ * female voice.
  *
- * Two engines, in order:
- *   1. The local bangla-tts sidecar (`agrisense_tts/`), which needs no API key
- *      and speaks Bangla on our own hardware.
- *   2. Google Cloud Text-to-Speech, when `GOOGLE_TTS_API_KEY` is set. The Gemini
- *      key from AI Studio does not authorise this API.
- *
- * Without either, the endpoint returns 503 and the app keeps using the device
- * voice rather than pretending to speak.
+ * Google Cloud Text-to-Speech needs its own API key — the Gemini key from AI
+ * Studio does not authorise this API. Without a key the endpoint returns 503 and
+ * the app keeps using the device voice.
  */
 
 const TTS_BASE = 'https://texttospeech.googleapis.com/v1';
 /// A full treatment answer (steps, organic and chemical options, precautions)
 /// must fit in one request, or the app would need to stitch audio together.
 const MAX_CHARS = 1800;
-const CACHE_LIMIT = 200;
-/// The sidecar runs Griffin-Lim on a CPU at roughly 0.25 s per character, so a
-/// full 1800-character treatment needs several minutes. Timing out here is not a
+/// In-process LRU cap; this is a hot path so keep it small and fast.
+const MEM_CACHE_LIMIT = 200;
+/// Disk cache directory relative to the project root (created on first use).
+const DISK_CACHE_DIR = path.join(process.cwd(), 'tts_cache');
+/// Maximum number of .mp3 files to keep on disk (oldest by mtime are evicted).
+const DISK_CACHE_MAX_FILES = 2000;
+/// The local sidecar runs Griffin-Lim on a CPU at roughly 0.25 s per character,
+/// so a full 1800-character treatment needs minutes. Timing out here is not a
 /// slow answer: it is the app falling back to a voice that cannot read Bangla at
 /// all, so the budget covers the worst case the endpoint accepts.
 const LOCAL_TIMEOUT_MS = 600_000;
@@ -36,15 +47,21 @@ interface VoiceChoice {
   languageCode: string;
 }
 
+interface CacheEntry {
+  audio: string;
+  mime: string;
+  voice: string;
+}
+
 const voiceByLanguage = new Map<string, VoiceChoice | null>();
-const audioCache = new Map<string, { audio: string; mime: string; voice: string }>();
+const memCache = new Map<string, CacheEntry>();
 
 function apiKey(): string {
   return (env.GOOGLE_TTS_API_KEY ?? '').trim();
 }
 
 /// An empty value disables the sidecar, which is how a deployment without the
-/// Python service (or without its 628 MB weights) skips it.
+/// Python service (or without its weights) skips it entirely.
 function sidecarUrl(): string {
   return (env.BANGLA_TTS_URL ?? '').trim().replace(/\/+$/, '');
 }
@@ -59,74 +76,88 @@ function unavailable(): AppError {
   );
 }
 
-function remember(
-  cacheKey: string,
-  audio: string,
-  mime: string,
-  voice: string,
-  language: string,
-  cached = false,
-): SynthesizedSpeech {
-  audioCache.set(cacheKey, { audio, mime, voice });
-  if (audioCache.size > CACHE_LIMIT) {
-    const oldest = audioCache.keys().next().value;
-    if (oldest !== undefined) audioCache.delete(oldest);
-  }
-  return { audio_base64: audio, mime_type: mime, voice, language, cached };
+// ─── Disk cache helpers ───────────────────────────────────────────────────────
+
+function ttsHash(languageCode: string, text: string): string {
+  return crypto.createHash('sha256').update(`${languageCode}\0${text}`).digest('hex');
 }
 
-/**
- * Asks the local bangla-tts sidecar for WAV audio.
- *
- * Returns null on any failure — sidecar down, model error, timeout — so the
- * caller can fall through to Google or report 503. A partial failure must never
- * surface as a broken read-aloud button.
- */
-async function synthesizeLocally(clean: string): Promise<SynthesizedSpeech | null> {
-  const base = sidecarUrl();
-  if (!base) return null;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
+function ensureCacheDir(): void {
   try {
-    const response = await fetch(`${base}/synthesize`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: clean }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      console.warn(`[TTS] sidecar returned ${response.status}`);
-      return null;
-    }
-    const payload = (await response.json()) as {
-      audio_base64?: string;
-      mime_type?: string;
-      voice?: string;
-      elapsed_seconds?: number;
-    };
-    if (!payload.audio_base64) {
-      console.warn('[TTS] sidecar response had no audio');
-      return null;
-    }
-    console.info(
-      `[TTS] sidecar synthesised ${clean.length} chars in ${payload.elapsed_seconds ?? '?'}s`,
-    );
-    return {
-      audio_base64: payload.audio_base64,
-      mime_type: payload.mime_type ?? 'audio/wav',
-      voice: payload.voice ?? 'bangla-tts',
-      language: 'bn-BD',
-      cached: false,
-    };
-  } catch (error) {
-    const reason = error instanceof Error ? error.name : 'unknown';
-    console.warn(`[TTS] sidecar unavailable (${reason})`);
-    return null;
-  } finally {
-    clearTimeout(timer);
+    if (!fs.existsSync(DISK_CACHE_DIR)) fs.mkdirSync(DISK_CACHE_DIR, { recursive: true });
+  } catch {
+    // Non-fatal: disk cache degrades to in-process only.
   }
 }
+
+function readDiskCache(hash: string): CacheEntry | null {
+  const mp3Path = path.join(DISK_CACHE_DIR, `${hash}.mp3`);
+  const metaPath = path.join(DISK_CACHE_DIR, `${hash}.json`);
+  try {
+    const audio = fs.readFileSync(mp3Path).toString('base64');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { mime: string; voice: string };
+    return { audio, mime: meta.mime, voice: meta.voice };
+  } catch {
+    return null;
+  }
+}
+
+function writeDiskCache(hash: string, entry: CacheEntry): void {
+  ensureCacheDir();
+  const mp3Path = path.join(DISK_CACHE_DIR, `${hash}.mp3`);
+  const metaPath = path.join(DISK_CACHE_DIR, `${hash}.json`);
+  try {
+    fs.writeFileSync(mp3Path, Buffer.from(entry.audio, 'base64'));
+    fs.writeFileSync(metaPath, JSON.stringify({ mime: entry.mime, voice: entry.voice }));
+    evictDiskCacheIfNeeded();
+  } catch (err) {
+    console.warn('[TTS] disk cache write failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+/** Evicts oldest files when the disk cache exceeds DISK_CACHE_MAX_FILES .mp3s. */
+let evictionInFlight = false;
+
+function evictDiskCacheIfNeeded(): void {
+  // The scan is one stat per cached file. Running it inline blocked the event
+  // loop for every synthesis, so it is fire-and-forget and single-flight.
+  if (evictionInFlight) return;
+  evictionInFlight = true;
+  void evictDiskCache()
+    .catch(() => {
+      /* non-fatal */
+    })
+    .finally(() => {
+      evictionInFlight = false;
+    });
+}
+
+async function evictDiskCache(): Promise<void> {
+  const names = (await fs.promises.readdir(DISK_CACHE_DIR)).filter((f) => f.endsWith('.mp3'));
+  if (names.length <= DISK_CACHE_MAX_FILES) return;
+
+  const stats = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const s = await fs.promises.stat(path.join(DISK_CACHE_DIR, name));
+        return { name, mtime: s.mtimeMs };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const files = stats.filter((entry): entry is { name: string; mtime: number } => entry !== null);
+  if (files.length <= DISK_CACHE_MAX_FILES) return;
+
+  files.sort((a, b) => a.mtime - b.mtime);
+  for (const { name } of files.slice(0, files.length - DISK_CACHE_MAX_FILES)) {
+    const base = name.replace(/\.mp3$/, '');
+    await fs.promises.unlink(path.join(DISK_CACHE_DIR, `${base}.mp3`)).catch(() => {});
+    await fs.promises.unlink(path.join(DISK_CACHE_DIR, `${base}.json`)).catch(() => {});
+  }
+}
+
+// ─── Voice selection ──────────────────────────────────────────────────────────
 
 /**
  * Asks the API which voices exist instead of hard-coding a name, so a renamed or
@@ -155,7 +186,7 @@ async function pickVoice(languageCode: string, key: string): Promise<VoiceChoice
   }
 
   // Female first: the Bangla voice this app promises is female.
-  const chosen = voices.find((voice) => voice.ssmlGender === 'FEMALE') ?? voices[0];
+  const chosen = voices.find((voice) => voice.ssmlGender === 'FEMALE') ?? voices[0]!;
   const choice: VoiceChoice = {
     name: chosen.name ?? '',
     languageCode: chosen.languageCodes?.[0] ?? languageCode,
@@ -164,12 +195,68 @@ async function pickVoice(languageCode: string, key: string): Promise<VoiceChoice
   return choice;
 }
 
+// ─── Local sidecar ────────────────────────────────────────────────────────────
+
+/**
+ * Asks the local bangla-tts service for speech. Returns null instead of throwing
+ * so a missing or unhealthy sidecar degrades to Google rather than failing the
+ * request. Bangla only: the sidecar has no English model.
+ */
+async function synthesizeWithSidecar(text: string, language: string): Promise<CacheEntry | null> {
+  const base = sidecarUrl();
+  if (!base || language !== 'bn-BD') return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${base}/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      console.warn(`[TTS] sidecar returned ${response.status}`);
+      return null;
+    }
+    const payload = (await response.json()) as {
+      audio_base64?: string;
+      mime_type?: string;
+      voice?: string;
+      elapsed_seconds?: number;
+    };
+    if (!payload.audio_base64) {
+      console.warn('[TTS] sidecar response had no audio');
+      return null;
+    }
+    console.info(
+      `[TTS] sidecar synthesised ${text.length} chars in ${payload.elapsed_seconds ?? '?'}s`,
+    );
+    return {
+      audio: payload.audio_base64,
+      mime: payload.mime_type ?? 'audio/wav',
+      voice: payload.voice ?? 'bangla-tts',
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.name : 'unknown';
+    console.warn(`[TTS] sidecar unavailable (${reason})`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ─── Public API ───────────────────────────────────────────────────────────────
+
 export interface SynthesizedSpeech {
   audio_base64: string;
   mime_type: string;
   voice: string;
   language: string;
+  /** true when the audio was served from either memory or disk cache. */
   cached: boolean;
+  /** 'memory' | 'disk' | 'sidecar' | 'api' — which tier served this response. */
+  cache_tier: 'memory' | 'disk' | 'sidecar' | 'api';
 }
 
 export async function synthesizeSpeech(
@@ -191,29 +278,63 @@ export async function synthesizeSpeech(
   }
 
   const language = languageCode.startsWith('en') ? 'en-US' : 'bn-BD';
-  const cacheKey = `${language}\u0000${clean}`;
-  const hit = audioCache.get(cacheKey);
-  if (hit) {
+  const hash = ttsHash(language, clean);
+
+  // Tier 1: in-process memory cache
+  const memHit = memCache.get(hash);
+  if (memHit) {
     return {
-      audio_base64: hit.audio,
-      mime_type: hit.mime,
-      voice: hit.voice,
+      audio_base64: memHit.audio,
+      mime_type: memHit.mime,
+      voice: memHit.voice,
       language,
       cached: true,
+      cache_tier: 'memory',
     };
   }
 
-  // The sidecar speaks Bangla only; English answers keep the Google path.
-  if (language === 'bn-BD') {
-    const local = await synthesizeLocally(clean);
-    if (local) {
-      return remember(cacheKey, local.audio_base64, local.mime_type, local.voice, language);
+  // Tier 2: disk cache
+  const diskHit = readDiskCache(hash);
+  if (diskHit) {
+    // Promote to memory cache
+    memCache.set(hash, diskHit);
+    if (memCache.size > MEM_CACHE_LIMIT) {
+      const oldest = memCache.keys().next().value;
+      if (oldest !== undefined) memCache.delete(oldest);
     }
+    return {
+      audio_base64: diskHit.audio,
+      mime_type: diskHit.mime,
+      voice: diskHit.voice,
+      language,
+      cached: true,
+      cache_tier: 'disk',
+    };
   }
 
+  // Tier 3a: local sidecar. No API key needed, so it also covers deployments
+  // that cannot use Google at all.
+  const local = await synthesizeWithSidecar(clean, language);
+  if (local) {
+    memCache.set(hash, local);
+    if (memCache.size > MEM_CACHE_LIMIT) {
+      const oldest = memCache.keys().next().value;
+      if (oldest !== undefined) memCache.delete(oldest);
+    }
+    writeDiskCache(hash, local);
+    return {
+      audio_base64: local.audio,
+      mime_type: local.mime,
+      voice: local.voice,
+      language,
+      cached: false,
+      cache_tier: 'sidecar',
+    };
+  }
+
+  // Tier 3b: Google Cloud TTS API
   const key = apiKey();
   if (!key) throw unavailable();
-
   const voice = await pickVoice(language, key);
   const response = await fetch(`${TTS_BASE}/text:synthesize?key=${encodeURIComponent(key)}`, {
     method: 'POST',
@@ -237,5 +358,22 @@ export async function synthesizeSpeech(
     throw unavailable();
   }
 
-  return remember(cacheKey, payload.audioContent, 'audio/mpeg', voice.name, language);
+  const entry: CacheEntry = { audio: payload.audioContent, mime: 'audio/mpeg', voice: voice.name };
+
+  // Write to both caches (non-blocking best-effort for disk)
+  memCache.set(hash, entry);
+  if (memCache.size > MEM_CACHE_LIMIT) {
+    const oldest = memCache.keys().next().value;
+    if (oldest !== undefined) memCache.delete(oldest);
+  }
+  writeDiskCache(hash, entry);
+
+  return {
+    audio_base64: entry.audio,
+    mime_type: entry.mime,
+    voice: entry.voice,
+    language,
+    cached: false,
+    cache_tier: 'api',
+  };
 }

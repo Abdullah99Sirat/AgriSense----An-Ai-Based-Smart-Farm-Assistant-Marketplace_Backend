@@ -25,10 +25,14 @@ export interface DiagnosisResult {
   severity: 'LOW' | 'MEDIUM' | 'HIGH';
   symptoms_bn?: string;
   treatment_steps: string[];
+  treatment_steps_en?: string[];
   organic_treatment?: string[];
   chemical_treatment?: string[];
   precautions?: string[];
   matched_protocol_id?: string;
+  sources?: string[];
+  active_ingredients?: string[];
+  regulatory_warnings?: string[];
   is_grounded_rag: boolean;
   rejection_reason?: string;
   image_quality?: ImageQuality;
@@ -112,6 +116,74 @@ function stepsFromCorpus(entity: KnowledgeEntity | undefined): string[] {
     const timing = measure.timing ? ` — সময়: ${measure.timing}` : '';
     return `ধাপ ${index + 1}: ${description}${dose}${timing}`;
   });
+}
+
+function stepsFromCorpusEn(entity: KnowledgeEntity | undefined): string[] {
+  if (!entity) return [];
+  return entity.measures.map((measure, index) => {
+    const description = measure.description_en.trim();
+    const dose = measure.dose ? ` (Dose: ${measure.dose})` : '';
+    const timing = measure.timing ? ` — Timing: ${measure.timing}` : '';
+    return `Step ${index + 1}: ${description}${dose}${timing}`;
+  });
+}
+
+function extractSources(
+  bestMatch: KnowledgeMatch,
+  entity: KnowledgeEntity | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    const cleaned = value.trim();
+    if (cleaned) seen.add(cleaned);
+  };
+
+  if (Array.isArray(bestMatch.metadata?.sources)) {
+    for (const source of bestMatch.metadata.sources) add(source);
+  }
+  if (entity) {
+    for (const measure of entity.measures) {
+      add(measure.source_name ?? measure.source_id);
+    }
+  }
+  return seen.size > 0 ? [...seen] : ['DAE/BRRI/BAMIS'];
+}
+
+function extractActiveIngredients(entity: KnowledgeEntity | undefined): string[] {
+  if (!entity) return [];
+  const seen = new Set<string>();
+  for (const measure of entity.measures) {
+    const flags = (measure.flags ?? '').toUpperCase();
+    // Never recommend products for chemicals flagged for regulatory/ban verification.
+    if (flags.includes('REGULATORY_CHECK')) continue;
+    const raw = (measure.active_ingredient ?? '').trim();
+    if (!raw) continue;
+    for (const part of raw.split(/[;,]/)) {
+      const cleaned = part.trim();
+      if (cleaned) seen.add(cleaned);
+    }
+  }
+  return [...seen];
+}
+
+function extractRegulatoryWarnings(entity: KnowledgeEntity | undefined): string[] {
+  if (!entity) return [];
+  const seen = new Set<string>();
+  for (const measure of entity.measures) {
+    const flags = (measure.flags ?? '').trim();
+    if (!flags) continue;
+    const isMarker =
+      flags.toUpperCase().includes('REGULATORY_CHECK') ||
+      flags.toLowerCase().includes('check_current_registration');
+    // Some corpus rows spell the same warning out as prose, e.g. "Verify current
+    // registration and crop-label instructions." Those were silently dropped.
+    const isProse = /registration/i.test(flags) || (/verify/i.test(flags) && /label/i.test(flags));
+    if (isMarker || isProse) {
+      seen.add(flags);
+    }
+  }
+  return [...seen];
 }
 
 export interface VoiceAssistantResult {
@@ -333,6 +405,7 @@ GROUNDING RULES:
 Return ONLY raw JSON:
 {
   "treatment_steps": ["ধাপ ১: ...", "ধাপ ২: ..."],
+  "treatment_steps_en": ["Step 1: ...", "Step 2: ..."],
   "organic_treatment": ["জৈব ব্যবস্থা ১: ..."],
   "chemical_treatment": ["অনুমোদিত স্প্রে ও মাত্রা: ..."],
   "precautions": ["সতর্কতা: ..."]
@@ -340,6 +413,7 @@ Return ONLY raw JSON:
 
   let synthesized: {
     steps: string[];
+    stepsEn: string[];
     organic: string[];
     chemical: string[];
     precautions: string[];
@@ -354,6 +428,7 @@ Return ONLY raw JSON:
       if (steps.length > 0) {
         synthesized = {
           steps,
+          stepsEn: stringList(record.treatment_steps_en),
           organic: stringList(record.organic_treatment),
           chemical: stringList(record.chemical_treatment),
           precautions: stringList(record.precautions)
@@ -367,7 +442,24 @@ Return ONLY raw JSON:
 
   // The protocol itself is authoritative, so its own sentences are a safe
   // answer when the synthesis model is unavailable. Nothing is invented.
-  const steps = synthesized?.steps ?? stepsFromCorpus(entity);
+  const corpusSteps = stepsFromCorpus(entity);
+  const corpusStepsEn = stepsFromCorpusEn(entity);
+  const synthesizedSteps = synthesized?.steps;
+  const synthesizedEn = synthesized?.stepsEn ?? [];
+
+  const steps = synthesizedSteps ?? corpusSteps;
+  // English is only paired with the steps it actually translates. Falling back to
+  // the corpus list when synthesis returned Bengali only paired unrelated
+  // sentences by index, so a spraying step could read as a cultural one.
+  const stepsEn =
+    synthesizedSteps === undefined
+      ? corpusStepsEn
+      : synthesizedEn.length === synthesizedSteps.length
+        ? synthesizedEn
+        : [];
+  const sources = extractSources(bestMatch, entity);
+  const activeIngredients = extractActiveIngredients(entity);
+  const regulatoryWarnings = extractRegulatoryWarnings(entity);
 
   return {
     status: 'DIAGNOSED',
@@ -381,10 +473,14 @@ Return ONLY raw JSON:
     severity: verdict.severity,
     symptoms_bn: verdict.symptoms_bn,
     treatment_steps: steps,
+    treatment_steps_en: stepsEn,
     organic_treatment: synthesized?.organic ?? [],
     chemical_treatment: synthesized?.chemical ?? [],
     precautions: synthesized?.precautions ?? [],
     matched_protocol_id: bestMatch.chunk_id,
+    sources,
+    active_ingredients: activeIngredients,
+    regulatory_warnings: regulatoryWarnings,
     is_grounded_rag: true,
     image_quality: verdict.image_quality
   };
