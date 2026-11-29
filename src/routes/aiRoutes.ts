@@ -14,7 +14,10 @@ import { AppError } from '../lib/errors';
 const router = Router();
 
 // AI calls cost real Gemini/TTS credits and must never be anonymous.
-router.use(authenticateToken, requireActiveAccount, requireRole('FARMER'), aiLimiter);
+// aiLimiter runs first, before the token is verified. The shared API limiter
+// skips these paths, so if the throttle sat after authenticateToken an
+// unauthenticated flood would reach the user lookup on every request.
+router.use(aiLimiter, authenticateToken, requireActiveAccount, requireRole('FARMER'));
 
 // Audio upload: in-memory (buffer) so the bytes can be sent inline to Gemini
 // without touching the filesystem. 25 MB ceiling matches Gemini's inline limit.

@@ -7,6 +7,7 @@ import { env } from './config/env';
 import prisma from './config/db';
 import { AppError, banglaForFailure } from './lib/errors';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { apiLimiter } from './middleware/rateLimit';
 import authRoutes from './routes/authRoutes';
 import userRoutes from './routes/userRoutes';
 import diagnosisRoutes from './routes/diagnosisRoutes';
@@ -22,6 +23,24 @@ import weatherRoutes from './routes/weatherRoutes';
 import { calendarRouter, cropRouter, metaRouter } from './routes/cropRoutes';
 
 const app = express();
+
+// Behind a proxy you control (Render, Railway, a load balancer), req.ip is the
+// proxy's address unless the hop count is declared, and then every client shares
+// one rate-limit bucket. It is opt-in and off by default: docker-compose
+// publishes the API port directly, and trusting X-Forwarded-For there would let
+// any caller set their own req.ip and step around every limiter.
+if (env.TRUST_PROXY_HOPS > 0) {
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
+} else if (env.NODE_ENV === 'production') {
+  // Fail-closed is the safe default, but it is wrong behind a proxy: every
+  // client would present the proxy's address and share one rate-limit bucket.
+  // Say so at boot instead of letting the limiter quietly throttle everyone.
+  console.warn(
+    '[http] TRUST_PROXY_HOPS=0. If a reverse proxy terminates TLS in front of ' +
+      'this process, req.ip is the proxy and all clients share one rate-limit ' +
+      'bucket. Set TRUST_PROXY_HOPS to the number of hops.',
+  );
+}
 
 app.disable('x-powered-by');
 app.use(helmet());
@@ -75,6 +94,10 @@ if (!fs.existsSync(uploadsDir)) {
 if (env.NODE_ENV !== 'production') {
   app.use('/uploads', express.static(uploadsDir));
 }
+
+// Every /api route gets a ceiling. Routers that already apply a tighter limiter
+// (auth, AI) keep it; this only covers the ones that had none.
+app.use('/api', apiLimiter);
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
