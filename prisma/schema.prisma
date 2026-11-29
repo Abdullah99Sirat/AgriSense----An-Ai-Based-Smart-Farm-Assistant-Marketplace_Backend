@@ -414,6 +414,7 @@ model NewsItem {
   @@index([status, publishedAt])
   @@index([category])
   @@index([crop])
+  @@index([authorId])
 }
 
 /// Per-farmer read receipt (FR-46). The id pair makes it idempotent.

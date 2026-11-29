@@ -127,6 +127,9 @@ CREATE INDEX IF NOT EXISTS "NewsItem_category_idx" ON "NewsItem"("category");
 CREATE INDEX IF NOT EXISTS "NewsItem_crop_idx" ON "NewsItem"("crop");
 
 -- CreateIndex
+CREATE INDEX IF NOT EXISTS "NewsItem_authorId_idx" ON "NewsItem"("authorId");
+
+-- CreateIndex
 CREATE INDEX IF NOT EXISTS "NewsRead_userId_idx" ON "NewsRead"("userId");
 
 -- CreateIndex
