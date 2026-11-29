@@ -6,12 +6,18 @@ import { AppError } from '../lib/errors';
  *
  * Device TTS is not enough for this app: many Android phones in Bangladesh ship
  * with no Bangla voice, so `setLanguage('bn-BD')` silently falls back to an
- * English voice. Synthesising on the server gives every phone the same Bangla
- * female voice.
+ * English voice — and on desktop Chrome with no Bangla voice the engine reads
+ * only the Latin words inside the sentence (BRRI, BAMIS) and drops the Bangla
+ * entirely. Synthesising on the server gives every phone the same Bangla voice.
  *
- * Google Cloud Text-to-Speech needs its own API key — the Gemini key from AI
- * Studio does not authorise this API. Without a key the endpoint returns 503 and
- * the app keeps using the device voice.
+ * Two engines, in order:
+ *   1. The local bangla-tts sidecar (`agrisense_tts/`), which needs no API key
+ *      and speaks Bangla on our own hardware.
+ *   2. Google Cloud Text-to-Speech, when `GOOGLE_TTS_API_KEY` is set. The Gemini
+ *      key from AI Studio does not authorise this API.
+ *
+ * Without either, the endpoint returns 503 and the app keeps using the device
+ * voice rather than pretending to speak.
  */
 
 const TTS_BASE = 'https://texttospeech.googleapis.com/v1';
@@ -19,6 +25,11 @@ const TTS_BASE = 'https://texttospeech.googleapis.com/v1';
 /// must fit in one request, or the app would need to stitch audio together.
 const MAX_CHARS = 1800;
 const CACHE_LIMIT = 200;
+/// The sidecar runs Griffin-Lim on a CPU at roughly 0.25 s per character, so a
+/// full 1800-character treatment needs several minutes. Timing out here is not a
+/// slow answer: it is the app falling back to a voice that cannot read Bangla at
+/// all, so the budget covers the worst case the endpoint accepts.
+const LOCAL_TIMEOUT_MS = 600_000;
 
 interface VoiceChoice {
   name: string;
@@ -32,6 +43,12 @@ function apiKey(): string {
   return (env.GOOGLE_TTS_API_KEY ?? '').trim();
 }
 
+/// An empty value disables the sidecar, which is how a deployment without the
+/// Python service (or without its 628 MB weights) skips it.
+function sidecarUrl(): string {
+  return (env.BANGLA_TTS_URL ?? '').trim().replace(/\/+$/, '');
+}
+
 function unavailable(): AppError {
   return new AppError(
     503,
@@ -40,6 +57,75 @@ function unavailable(): AppError {
     undefined,
     'কণ্ঠস্বর সেবা এখনো চালু হয়নি।',
   );
+}
+
+function remember(
+  cacheKey: string,
+  audio: string,
+  mime: string,
+  voice: string,
+  language: string,
+  cached = false,
+): SynthesizedSpeech {
+  audioCache.set(cacheKey, { audio, mime, voice });
+  if (audioCache.size > CACHE_LIMIT) {
+    const oldest = audioCache.keys().next().value;
+    if (oldest !== undefined) audioCache.delete(oldest);
+  }
+  return { audio_base64: audio, mime_type: mime, voice, language, cached };
+}
+
+/**
+ * Asks the local bangla-tts sidecar for WAV audio.
+ *
+ * Returns null on any failure — sidecar down, model error, timeout — so the
+ * caller can fall through to Google or report 503. A partial failure must never
+ * surface as a broken read-aloud button.
+ */
+async function synthesizeLocally(clean: string): Promise<SynthesizedSpeech | null> {
+  const base = sidecarUrl();
+  if (!base) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOCAL_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${base}/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: clean }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      console.warn(`[TTS] sidecar returned ${response.status}`);
+      return null;
+    }
+    const payload = (await response.json()) as {
+      audio_base64?: string;
+      mime_type?: string;
+      voice?: string;
+      elapsed_seconds?: number;
+    };
+    if (!payload.audio_base64) {
+      console.warn('[TTS] sidecar response had no audio');
+      return null;
+    }
+    console.info(
+      `[TTS] sidecar synthesised ${clean.length} chars in ${payload.elapsed_seconds ?? '?'}s`,
+    );
+    return {
+      audio_base64: payload.audio_base64,
+      mime_type: payload.mime_type ?? 'audio/wav',
+      voice: payload.voice ?? 'bangla-tts',
+      language: 'bn-BD',
+      cached: false,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.name : 'unknown';
+    console.warn(`[TTS] sidecar unavailable (${reason})`);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -90,9 +176,6 @@ export async function synthesizeSpeech(
   text: string,
   languageCode = 'bn-BD',
 ): Promise<SynthesizedSpeech> {
-  const key = apiKey();
-  if (!key) throw unavailable();
-
   const clean = text.trim();
   if (!clean) {
     throw new AppError(400, 'validation_error', 'Text is required', undefined, 'পড়ার জন্য লেখা দিন।');
@@ -120,6 +203,17 @@ export async function synthesizeSpeech(
     };
   }
 
+  // The sidecar speaks Bangla only; English answers keep the Google path.
+  if (language === 'bn-BD') {
+    const local = await synthesizeLocally(clean);
+    if (local) {
+      return remember(cacheKey, local.audio_base64, local.mime_type, local.voice, language);
+    }
+  }
+
+  const key = apiKey();
+  if (!key) throw unavailable();
+
   const voice = await pickVoice(language, key);
   const response = await fetch(`${TTS_BASE}/text:synthesize?key=${encodeURIComponent(key)}`, {
     method: 'POST',
@@ -143,18 +237,5 @@ export async function synthesizeSpeech(
     throw unavailable();
   }
 
-  const result = { audio: payload.audioContent, mime: 'audio/mpeg', voice: voice.name };
-  audioCache.set(cacheKey, result);
-  if (audioCache.size > CACHE_LIMIT) {
-    const oldest = audioCache.keys().next().value;
-    if (oldest !== undefined) audioCache.delete(oldest);
-  }
-
-  return {
-    audio_base64: result.audio,
-    mime_type: result.mime,
-    voice: result.voice,
-    language,
-    cached: false,
-  };
+  return remember(cacheKey, payload.audioContent, 'audio/mpeg', voice.name, language);
 }
