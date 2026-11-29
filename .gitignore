@@ -21,3 +21,7 @@ tts_cache/
 
 # Private security notes (agent-facing). Kept out of the public repo.
 .ai/
+
+# Local workspace metadata written by the editor tooling, not by this project.
+# Same entry as the frontend repo.
+.brud/
