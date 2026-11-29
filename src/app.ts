@@ -24,12 +24,13 @@ import { calendarRouter, cropRouter, metaRouter } from './routes/cropRoutes';
 
 const app = express();
 
-// Behind a PaaS proxy (Render, Railway, Vercel) req.ip is the proxy's address,
-// so every client would share one rate-limit bucket and the first busy minute
-// would lock everyone out. One hop is the documented deployment shape; locally
-// there is no proxy, so the setting stays off.
-if (env.NODE_ENV === 'production') {
-  app.set('trust proxy', 1);
+// Behind a proxy you control (Render, Railway, a load balancer), req.ip is the
+// proxy's address unless the hop count is declared, and then every client shares
+// one rate-limit bucket. It is opt-in and off by default: docker-compose
+// publishes the API port directly, and trusting X-Forwarded-For there would let
+// any caller set their own req.ip and step around every limiter.
+if (env.TRUST_PROXY_HOPS > 0) {
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
 }
 
 app.disable('x-powered-by');

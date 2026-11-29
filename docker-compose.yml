@@ -22,6 +22,11 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      # The port below is published straight to the host, so there is no proxy
+      # in front of the API. Keeping this at 0 means X-Forwarded-For is ignored;
+      # raising it here would let any caller choose their own req.ip and skip
+      # the rate limits. Set it only behind a proxy you control.
+      TRUST_PROXY_HOPS: 0
       # Service name on the compose network, not localhost.
       BANGLA_TTS_URL: http://tts:5050
     ports:

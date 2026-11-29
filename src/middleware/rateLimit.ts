@@ -54,6 +54,11 @@ export const aiLimiter = rateLimit({
 export const apiLimiter = rateLimit({
   ...base,
   limit: 300,
+  // These paths already run a tighter limiter of their own. Counting them here
+  // too would charge one request against two budgets, let the inner limiter's
+  // quota headers overwrite this one's, and let a rejected AI retry drain the
+  // allowance that catalogue and sign-in requests depend on.
+  skip: (req) => /^\/(auth|ai|voice)(\/|$)/.test(req.path),
   message: {
     success: false,
     code: 'rate_limited',

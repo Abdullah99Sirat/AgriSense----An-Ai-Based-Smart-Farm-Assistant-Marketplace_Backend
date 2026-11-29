@@ -14,6 +14,12 @@ const port = !rawPort || rawPort === '0' ? 3000 : Number(rawPort);
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.number().int().min(1).max(65535),
+  /// Number of reverse-proxy hops in front of the API. 0 means "no proxy":
+  /// req.ip is the socket address and X-Forwarded-For is ignored. Set it to the
+  /// hop count only when a proxy you control terminates the connection, because
+  /// trusting the header on a directly exposed port lets a caller forge req.ip
+  /// and step around every rate limit.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DIRECT_URL: z.string().min(1).optional(),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
