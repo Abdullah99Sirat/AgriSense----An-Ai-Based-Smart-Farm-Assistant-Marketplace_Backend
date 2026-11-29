@@ -45,9 +45,22 @@ RUN git clone --depth 1 "$MODEL_REPO" /models/bangla-tts \
       "$WEIGHTS_BASE/model_gs_301k.data-00000-of-00001" \
  && curl -fL --retry 3 --retry-delay 5 -o /models/bangla-tts/model2/model_gs_300k.data-00000-of-00001 \
       "$WEIGHTS_BASE/model_gs_300k.data-00000-of-00001" \
- && rm -rf /models/bangla-tts/.git
+ && rm -rf /models/bangla-tts/.git \
+ && chown -R 10001:10001 /models
 
 COPY server.py /app/server.py
+
+# Run as a non-root user. The weights are read once at startup and never
+# written, so the process needs no privileges at any point — and TensorFlow
+# 1.14 is the oldest thing in this stack, so it should not hold root if it is
+# ever driven somewhere it should not be.
+#
+# The models are chowned above, in the layer that creates them, not here: an
+# OCI layer stores the whole file again when only its ownership changes, so
+# chowning them in a separate layer would add ~600 MB to the image.
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+ && chown -R appuser:appuser /app
+USER appuser
 
 # 0.0.0.0 inside the container: the sidecar is only reachable on the compose
 # network, never published to the host.

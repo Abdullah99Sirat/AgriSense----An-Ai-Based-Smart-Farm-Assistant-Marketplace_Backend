@@ -31,6 +31,11 @@ services:
       BANGLA_TTS_URL: http://tts:5050
     ports:
       - "3000:3000"
+    networks:
+      # default carries the API's own egress (Supabase, Gemini, Google TTS);
+      # ttsnet is the private link to the sidecar.
+      - default
+      - ttsnet
     depends_on:
       tts:
         # Not service_healthy: the sidecar needs ~20 s to load both checkpoints
@@ -45,7 +50,22 @@ services:
     image: agrisense-tts
     platform: linux/amd64
     # No ports: only the api container may reach the sidecar.
+    networks:
+      - ttsnet
     restart: unless-stopped
     # TensorFlow 1.14 plus both loaded checkpoints; below this the kernel kills it
     # during the first synthesis instead of at startup, which looks like a timeout.
     mem_limit: 3g
+
+networks:
+  # Private link between the API and the sidecar. `internal: true` removes the
+  # default route, so the sidecar has no egress: it cannot call out, fetch a
+  # payload, or phone home. TensorFlow 1.14 carries a CVE list that cannot be
+  # patched away, and this keeps those code paths off the internet.
+  #
+  # It is not host isolation. On Linux the host can still reach a container IP
+  # on an internal network, and containers can reach host services through the
+  # gateway. What it guarantees is that the sidecar is unreachable from outside
+  # the host and cannot initiate outbound traffic.
+  ttsnet:
+    internal: true
