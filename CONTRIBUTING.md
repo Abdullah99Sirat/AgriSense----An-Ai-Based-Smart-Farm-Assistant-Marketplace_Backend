@@ -17,7 +17,14 @@ npm run typecheck
 npm test
 ```
 
-Both must pass. If a test fails for a reason you believe is unrelated, say so in the PR body instead of skipping it.
+`npm test` needs two variables, or `src/config/env.ts` exits at import before a single test runs:
+
+- `DATABASE_URL` — a reachable PostgreSQL database
+- `JWT_SECRET` — at least 32 characters
+
+Put both in the `.env` file that `src/config/env.ts` loads. CI supplies its own values, so this only matters locally.
+
+Both commands must pass. If a test fails for a reason you believe is unrelated, say so in the PR body instead of skipping it.
 
 ## Review comments
 
@@ -30,4 +37,4 @@ Then resolve the thread. A PR with open threads is not ready to merge.
 
 ## Secrets
 
-Never commit `.env`, API keys, tokens or service-account files. If you need a new variable, add it to the PR description and tell the owner — it goes into the deployment environment, not the repo.
+Never commit `.env`, API keys, tokens or service-account files. If you need a new variable, name it in the PR — never paste its value there, because everyone who can read the PR can read the value. The owner provisions the real value in the deployment environment.

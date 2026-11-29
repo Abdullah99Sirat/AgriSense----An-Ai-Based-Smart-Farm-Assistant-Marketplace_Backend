@@ -16,7 +16,6 @@ reviews:
 
   path_filters:
     - "!package-lock.json"
-    - "!prisma/migrations/**"
     - "!**/__pycache__/**"
     - "!**/*.log"
     - "!uploads/**"
