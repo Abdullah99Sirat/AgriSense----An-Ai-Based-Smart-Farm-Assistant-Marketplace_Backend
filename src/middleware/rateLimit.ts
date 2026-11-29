@@ -58,7 +58,9 @@ export const apiLimiter = rateLimit({
   // too would charge one request against two budgets, let the inner limiter's
   // quota headers overwrite this one's, and let a rejected AI retry drain the
   // allowance that catalogue and sign-in requests depend on.
-  skip: (req) => /^\/(auth|ai|voice)(\/|$)/.test(req.path),
+  // Case-insensitive on purpose: Express matches routes case-insensitively, so
+  // /api/AI/ask still reaches aiRoutes and has to be recognised here too.
+  skip: (req) => /^\/(auth|ai|voice)(\/|$)/i.test(req.path),
   message: {
     success: false,
     code: 'rate_limited',

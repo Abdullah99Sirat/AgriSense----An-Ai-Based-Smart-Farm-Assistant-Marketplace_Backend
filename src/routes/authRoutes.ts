@@ -29,6 +29,10 @@ router.post('/logout', authLimiter, validateBody(refreshSchema), logout);
 
 router.post(
   '/password/change',
+  // Throttled: this endpoint verifies the current password, so without a limit
+  // a stolen access token can be used to guess it until the account is taken
+  // over. It was the one auth route with no limiter.
+  sensitiveLimiter,
   authenticateToken,
   validateBody(changePasswordSchema),
   changePassword,

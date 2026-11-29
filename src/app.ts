@@ -31,6 +31,15 @@ const app = express();
 // any caller set their own req.ip and step around every limiter.
 if (env.TRUST_PROXY_HOPS > 0) {
   app.set('trust proxy', env.TRUST_PROXY_HOPS);
+} else if (env.NODE_ENV === 'production') {
+  // Fail-closed is the safe default, but it is wrong behind a proxy: every
+  // client would present the proxy's address and share one rate-limit bucket.
+  // Say so at boot instead of letting the limiter quietly throttle everyone.
+  console.warn(
+    '[http] TRUST_PROXY_HOPS=0. If a reverse proxy terminates TLS in front of ' +
+      'this process, req.ip is the proxy and all clients share one rate-limit ' +
+      'bucket. Set TRUST_PROXY_HOPS to the number of hops.',
+  );
 }
 
 app.disable('x-powered-by');
