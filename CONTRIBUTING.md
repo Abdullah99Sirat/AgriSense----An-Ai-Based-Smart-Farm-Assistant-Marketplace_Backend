@@ -1,0 +1,33 @@
+# Contributing
+
+## Workflow
+
+`main` is protected. Nobody pushes to it directly — every change goes through a pull request, including the repo owner's.
+
+1. Branch off `main`: `git checkout -b feat/short-name`
+2. Commit and push the branch.
+3. Open a pull request against `main`.
+4. Answer every review comment. CodeRabbit and Devin Review both review each PR automatically.
+5. Once CI is green and the owner has approved, the PR is merged.
+
+## Before you open the PR
+
+```bash
+npm run typecheck
+npm test
+```
+
+Both must pass. If a test fails for a reason you believe is unrelated, say so in the PR body instead of skipping it.
+
+## Review comments
+
+Every comment gets one of two replies:
+
+- what you changed to address it, or
+- why it does not apply here.
+
+Then resolve the thread. A PR with open threads is not ready to merge.
+
+## Secrets
+
+Never commit `.env`, API keys, tokens or service-account files. If you need a new variable, add it to the PR description and tell the owner — it goes into the deployment environment, not the repo.
