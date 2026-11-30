@@ -20,7 +20,13 @@ function resolved(mode: 'auto' | 'require' | 'disable', url: string, nodeEnv: st
     connectionString: dbConnectionString(mode, url),
     ssl: dbTls(mode, url, nodeEnv),
   });
-  return client.connectionParameters.ssl;
+  // `connectionParameters` is where the driver stores what it actually resolved,
+  // but it is not in pg's public typings — which is why it is read through a
+  // narrow cast rather than treated as API.
+  const { connectionParameters } = client as unknown as {
+    connectionParameters: { ssl: unknown };
+  };
+  return connectionParameters.ssl;
 }
 
 describe('database TLS policy', () => {
