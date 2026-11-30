@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import type { Prisma } from '../generated/prisma/client';
 
 /**
  * The public projection of a user. passwordHash, tokenVersion, lockout state

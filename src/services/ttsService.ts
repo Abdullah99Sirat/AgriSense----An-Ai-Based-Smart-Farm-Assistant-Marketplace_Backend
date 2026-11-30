@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { VoiceGender } from '@prisma/client';
+import type { VoiceGender } from '../generated/prisma/client';
 import { env } from '../config/env';
 import { AppError } from '../lib/errors';
 

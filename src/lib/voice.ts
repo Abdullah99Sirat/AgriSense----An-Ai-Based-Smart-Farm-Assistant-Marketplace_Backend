@@ -1,4 +1,4 @@
-import type { VoiceGender } from '@prisma/client';
+import type { VoiceGender } from '../generated/prisma/client';
 import { AppError } from './errors';
 
 /**

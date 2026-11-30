@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import type { VoiceGender } from '@prisma/client';
+import type { VoiceGender } from '../generated/prisma/client';
 import { AppError } from '../lib/errors';
 import { AuthRequest } from '../middleware/authMiddleware';
 import { parseOptionalVoiceGender } from '../lib/voice';

@@ -25,3 +25,8 @@ tts_cache/
 # Local workspace metadata written by the editor tooling, not by this project.
 # Same entry as the frontend repo.
 .brud/
+
+# Prisma 7 generates the client into the project rather than node_modules.
+# It is build output: `prisma generate` recreates it, and committing it would
+# put tens of thousands of generated lines in review.
+src/generated/

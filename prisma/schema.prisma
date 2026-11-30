@@ -2,18 +2,20 @@
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
 generator client {
-  provider = "prisma-client-js"
-  // "native" covers local Windows development; the Debian target is what the
-  // container runs. It has to be explicit: the slim Node image has no openssl
-  // binary, so generate cannot detect the runtime and otherwise emitted a
-  // 1.1.x engine that fails to load on Debian 12's OpenSSL 3.
-  binaryTargets = ["native", "debian-openssl-3.0.x"]
+  provider = "prisma-client"
+  // Prisma 7 generates into the project instead of node_modules and ships a
+  // Rust-free client, so binaryTargets no longer applies: there is no query
+  // engine binary to pick per platform.
+  output   = "../src/generated/prisma"
+  // The API is CommonJS ("type": "commonjs", tsc emits CJS). The generator
+  // defaults to ESM and emits `import.meta`, which cannot compile to CJS.
+  moduleFormat = "cjs"
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  // Prisma 7 moved connection URLs out of the schema. Migrate reads them from
+  // prisma.config.ts; the API passes one to the driver adapter in src/config/db.ts.
+  provider = "postgresql"
 }
 
 // ------------------------------------------
