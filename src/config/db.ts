@@ -1,6 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
-import { dbTls } from '../lib/dbTls';
+import { dbConnectionString, dbTls } from '../lib/dbTls';
 import { env } from './env';
 
 // Prisma 7 has no query engine binary: the client talks to Postgres through a
@@ -18,9 +18,12 @@ import { env } from './env';
 //   - TLS. Prisma's engine defaulted to sslmode=prefer; pg connects in
 //     plaintext unless told otherwise.
 const url = env.DATABASE_URL;
+// When the policy overrides the URL, sslmode has to leave the URL too: pg lets
+// the connection string win over the `ssl` option.
+const connectionString = dbConnectionString(env.DB_SSL, url);
 
 const adapter = new PrismaPg({
-  connectionString: url,
+  connectionString,
   max: env.DB_POOL_MAX,
   // Without this a stalled handshake holds the request until the HTTP client
   // gives up, instead of surfacing as a database error the handler can answer.

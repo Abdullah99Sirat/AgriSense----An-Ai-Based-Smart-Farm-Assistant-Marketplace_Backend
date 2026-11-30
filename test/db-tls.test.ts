@@ -1,38 +1,62 @@
+import { Client } from 'pg';
 import { describe, expect, it } from 'vitest';
 
-import { dbTls } from '../src/lib/dbTls';
+import { dbConnectionString, dbTls } from '../src/lib/dbTls';
 
 const PLAIN = 'postgresql://user:pass@db.example.com:5432/agrisense';
 const TLS = `${PLAIN}?sslmode=require`;
 const OFF = `${PLAIN}?sslmode=disable`;
 
 /**
- * Prisma 6's engine defaulted to sslmode=prefer. The pg adapter does not, so the
- * policy has to be explicit — and DB_SSL has to win over the URL, or an operator
- * setting `disable` still negotiates TLS and one setting `require` is downgraded.
+ * Resolves the setting the way the adapter does: rewrite the URL, set the option,
+ * hand both to pg, and read back what pg actually decided.
+ *
+ * Asserting `dbTls()`'s return value alone is not enough — pg's URL parser wins
+ * over the `ssl` option whenever the connection string carries `sslmode`, so the
+ * pair can be individually correct and still negotiate the wrong way.
  */
+function resolved(mode: 'auto' | 'require' | 'disable', url: string, nodeEnv: string) {
+  const client = new Client({
+    connectionString: dbConnectionString(mode, url),
+    ssl: dbTls(mode, url, nodeEnv),
+  });
+  return client.connectionParameters.ssl;
+}
+
 describe('database TLS policy', () => {
-  it('defers to the URL when it carries sslmode', () => {
+  it('defers to the URL under auto', () => {
     expect(dbTls('auto', TLS, 'production')).toBeUndefined();
     expect(dbTls('auto', OFF, 'production')).toBeUndefined();
   });
 
   it('requires TLS in production when the URL says nothing', () => {
-    expect(dbTls('auto', PLAIN, 'production')).toEqual({ rejectUnauthorized: true });
+    expect(resolved('auto', PLAIN, 'production')).toEqual({ rejectUnauthorized: true });
   });
 
   it('leaves development plaintext when the URL says nothing', () => {
-    expect(dbTls('auto', PLAIN, 'development')).toBeUndefined();
-    expect(dbTls('auto', PLAIN, 'test')).toBeUndefined();
+    expect(resolved('auto', PLAIN, 'development')).toBe(false);
+    expect(resolved('auto', PLAIN, 'test')).toBe(false);
   });
 
-  it('lets require override a URL that disables TLS', () => {
-    expect(dbTls('require', OFF, 'development')).toEqual({ rejectUnauthorized: true });
-    expect(dbTls('require', PLAIN, 'development')).toEqual({ rejectUnauthorized: true });
+  it('disable really disables against a URL that requires TLS', () => {
+    expect(resolved('disable', TLS, 'production')).toBe(false);
+    expect(resolved('disable', PLAIN, 'production')).toBe(false);
   });
 
-  it('lets disable override a URL that requires TLS', () => {
-    expect(dbTls('disable', TLS, 'production')).toBe(false);
-    expect(dbTls('disable', PLAIN, 'production')).toBe(false);
+  it('require really requires against a URL that disables TLS', () => {
+    expect(resolved('require', OFF, 'production')).toEqual({ rejectUnauthorized: true });
+    expect(resolved('require', PLAIN, 'development')).toEqual({ rejectUnauthorized: true });
+  });
+
+  it('rewriting the URL keeps the rest of the connection string', () => {
+    const rewritten = dbConnectionString(
+      'disable',
+      'postgresql://user:pass@db.example.com:5432/agrisense?sslmode=require&application_name=api',
+    );
+    const parsed = new URL(rewritten);
+    expect(parsed.searchParams.has('sslmode')).toBe(false);
+    expect(parsed.searchParams.get('application_name')).toBe('api');
+    expect(parsed.hostname).toBe('db.example.com');
+    expect(parsed.pathname).toBe('/agrisense');
   });
 });
