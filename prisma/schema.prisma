@@ -10,6 +10,11 @@ generator client {
   // The API is CommonJS ("type": "commonjs", tsc emits CJS). The generator
   // defaults to ESM and emits `import.meta`, which cannot compile to CJS.
   moduleFormat = "cjs"
+  // Generated files are `.ts`, but the default is to import them as `./x.js`.
+  // tsc rewrites that on emit, ts-node does not — `npm run dev` and `npm run
+  // seed` would fail with "Cannot find module './internal/class.js'". Empty
+  // means extensionless, which both resolve.
+  importFileExtension = ""
 }
 
 datasource db {

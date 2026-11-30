@@ -14,6 +14,18 @@ const port = !rawPort || rawPort === '0' ? 3000 : Number(rawPort);
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.number().int().min(1).max(65535),
+  /// Maximum Postgres connections the API pool opens. Prisma 6 derived this
+  /// from the URL's `connection_limit` or its own default; Prisma 7 uses the pg
+  /// adapter, so the ceiling has to be stated. 10 suits a pooled connection
+  /// (Supabase's pooler already multiplexes) and stays under the pooler's own
+  /// per-project limit.
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  /// TLS to Postgres. `auto` uses TLS in production unless DATABASE_URL already
+  /// carries `sslmode`, because Prisma 6's engine defaulted to sslmode=prefer
+  /// and the pg adapter does not: without this, production would silently drop
+  /// to plaintext against a managed database. `disable` exists for a local
+  /// Postgres that does not offer TLS.
+  DB_SSL: z.enum(['auto', 'require', 'disable']).default('auto'),
   /// Number of reverse-proxy hops in front of the API. 0 means "no proxy":
   /// req.ip is the socket address and X-Forwarded-For is ignored. Set it to the
   /// hop count only when a proxy you control terminates the connection, because

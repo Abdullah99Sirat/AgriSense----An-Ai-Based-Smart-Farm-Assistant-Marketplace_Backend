@@ -19,6 +19,9 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY prisma ./prisma
+# The documented migration command runs in this stage, and Prisma 7 reads the
+# datasource URL from the config file, not the schema.
+COPY prisma.config.ts ./
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 
