@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Request, Response } from 'express';
-import { Prisma, Role, UserStatus } from '@prisma/client';
+import { Prisma, Role, UserStatus } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { AppError } from '../lib/errors';
 import { hashPassword } from '../lib/password';

@@ -14,9 +14,15 @@
 ## Before you open the PR
 
 ```bash
+npx prisma generate
 npm run typecheck
 npm test
 ```
+
+Prisma 7 generates the client into `src/generated` rather than `node_modules`,
+and nothing runs it for you — not `npm ci`, not `migrate deploy`. Until it has
+run, anything importing `src/generated/prisma/client` fails to resolve. The
+directory is gitignored because it is build output.
 
 `npm test` needs two variables, or `src/config/env.ts` exits at import before a single test runs:
 

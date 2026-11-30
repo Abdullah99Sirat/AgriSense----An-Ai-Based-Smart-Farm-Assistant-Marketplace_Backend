@@ -18,29 +18,37 @@ RUN apt-get update \
 COPY package.json package-lock.json ./
 RUN npm ci
 
-# Generated before tsc so the emitted code sees the real client types.
 COPY prisma ./prisma
-RUN npx prisma generate
-
+# The documented migration command runs in this stage, and Prisma 7 reads the
+# datasource URL from the config file, not the schema.
+COPY prisma.config.ts ./
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
+
+# After the source copy, not before: Prisma 7 generates into src/generated, so a
+# developer's stale local output would otherwise land on top of the fresh one.
+# No connection is needed, and prisma.config.ts falls back to a placeholder when
+# the build has no environment.
+RUN npx prisma generate
 RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
-# Prisma's query engine is a native binary that links against OpenSSL.
+# Prisma 7 has no query engine binary: the client is Rust-free and talks to
+# Postgres through the pg driver adapter, so the OpenSSL install that the engine
+# needed is gone. Certificates stay for the TLS connection to a managed Postgres.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-# The generated client is not a dependency, so it has to be copied across.
-COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=build /app/node_modules/@prisma ./node_modules/@prisma
+# No client copy step: the generated client is TypeScript under src/generated,
+# so it arrives with `dist`, and @prisma/client plus @prisma/adapter-pg are
+# production dependencies installed above.
 COPY --from=build /app/dist ./dist
 # Schema and migrations travel with the image so `prisma migrate deploy` can run
 # in a one-off container against the same build.

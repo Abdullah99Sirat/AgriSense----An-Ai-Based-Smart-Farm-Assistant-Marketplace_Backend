@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
-import type { Role, UserStatus, VoiceGender } from '@prisma/client';
+import type { Role, UserStatus, VoiceGender } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { AppError } from '../lib/errors';
 import { verifyAccessToken } from '../lib/tokens';

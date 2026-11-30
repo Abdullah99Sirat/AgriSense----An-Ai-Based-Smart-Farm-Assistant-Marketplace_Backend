@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
-import type { Prisma, Role } from '@prisma/client';
+import type { Prisma, Role } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { env } from '../config/env';
 

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import request from 'supertest';
-import { Role, UserStatus } from '@prisma/client';
+import { Role, UserStatus } from '../src/generated/prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import app from '../src/app';
 import prisma from '../src/config/db';
