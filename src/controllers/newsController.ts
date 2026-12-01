@@ -3,7 +3,7 @@ import prisma from '../config/db';
 import { AppError } from '../lib/errors';
 import { isVendorVerified } from '../lib/serializers';
 import type { AuthRequest } from '../middleware/authMiddleware';
-import { runNewsIngest } from '../services/newsIngest';
+import { startNewsIngest } from '../services/newsIngest';
 
 /** The enum values the app can render; anything else is a client mistake. */
 const CATEGORIES = ['DISEASE', 'PEST', 'VIRUS', 'NUTRIENT_DEFICIENCY', 'WEATHER', 'MARKET', 'ADVISORY'] as const;
@@ -243,13 +243,18 @@ export const createNews = async (req: AuthRequest, res: Response): Promise<void>
 };
 
 /**
- * Pulls the configured feeds and stores what the relevance gate accepts.
+ * Starts a pull of the configured feeds and returns without waiting.
  *
- * A strong agriculture term in the title publishes immediately; everything else
- * lands in the draft queue for a human. The daily scheduler calls the same
- * service, so a manual run and a scheduled run cannot drift apart.
+ * The scraper is throttled on purpose, so a full run can take half a minute and
+ * would sit close to an HTTP timeout. The work is idempotent and logged, so the
+ * admin is told it started (202) rather than being made to hold the request
+ * open. A strong agriculture term in the title still publishes immediately;
+ * everything else lands in the draft queue for a human.
  */
 export const ingestNews = async (_req: AuthRequest, res: Response): Promise<void> => {
-  const result = await runNewsIngest();
-  res.status(200).json({ success: true, ...result });
+  const started = startNewsIngest('manual');
+  res.status(202).json({
+    success: true,
+    status: started ? 'started' : 'already_running',
+  });
 };

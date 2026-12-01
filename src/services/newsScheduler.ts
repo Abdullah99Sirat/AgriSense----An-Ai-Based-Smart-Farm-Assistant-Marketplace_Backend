@@ -1,7 +1,7 @@
 import prisma from '../config/db';
 import { env } from '../config/env';
 import { HOUR_MS, msUntilNextHour } from '../lib/dailyClock';
-import { runNewsIngest } from './newsIngest';
+import { startNewsIngest } from './newsIngest';
 
 /// If the newest row is younger than this, the startup catch-up leaves the
 /// schedule alone. 20h rather than 24h so a restart just before the daily hour
@@ -12,30 +12,23 @@ const CATCH_UP_WINDOW_MS = 20 * HOUR_MS;
  * Runs the Krishi Barta ingest once a day inside the API process.
  *
  * The project deploys as a single `api` container, so an in-process timer needs
- * no cron host and no extra credentials. If the API is ever scaled to several
- * replicas, every replica would run the ingest; that is harmless rather than
- * corrupting because `externalId` is unique, but the log line would repeat.
+ * no cron host and no extra credentials. The run itself is not awaited: it is
+ * throttled by design, reports through the log, and shares one single-flight
+ * guard with the manual ADMIN route so the two can never overlap.
  */
 export function startNewsScheduler(): void {
   if (!env.NEWS_INGEST_ENABLED || env.NODE_ENV === 'test') return;
 
-  const run = async (reason: string): Promise<void> => {
-    try {
-      const result = await runNewsIngest();
-      console.log(`[news] ingest (${reason})`, JSON.stringify(result));
-    } catch (error) {
-      console.error(
-        `[news] ingest (${reason}) failed:`,
-        error instanceof Error ? error.message : error,
-      );
+  const run = (reason: string): void => {
+    if (!startNewsIngest(reason)) {
+      console.log(`[news] ingest already running; skipped (${reason})`);
     }
   };
 
   const scheduleNext = (delayMs: number): void => {
     const timer = setTimeout(() => {
-      void run('scheduled').finally(() =>
-        scheduleNext(msUntilNextHour(env.NEWS_INGEST_HOUR)),
-      );
+      run('scheduled');
+      scheduleNext(msUntilNextHour(env.NEWS_INGEST_HOUR));
     }, delayMs);
     // Never hold the process open just for the timer; the HTTP server does that.
     timer.unref();
@@ -54,7 +47,7 @@ export function startNewsScheduler(): void {
         select: { createdAt: true },
       });
       if (!newest || Date.now() - newest.createdAt.getTime() > CATCH_UP_WINDOW_MS) {
-        await run('startup catch-up');
+        run('startup catch-up');
       }
     } catch (error) {
       console.error(
