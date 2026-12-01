@@ -47,6 +47,15 @@ describe('Krishi Barta relevance gate', () => {
     expect(classifyAgriculture('ধানের দাম বেড়েছে', '')).toBe('auto');
   });
 
+  it('reads livestock whether the two words are joined or split', () => {
+    // The portal writes গবাদি পশু with a space; the joined spelling must keep
+    // matching too, or one of the two real headlines is rejected.
+    expect(
+      classifyAgriculture('উদ্ভাবন হলো গবাদি পশুর খুরা রোগের ভাইরাস', ''),
+    ).toBe('auto');
+    expect(classifyAgriculture('গবাদিপশুতে নতুন জাতের সংযোজন', '')).toBe('auto');
+  });
+
   it('queues a body-only match for a human instead of publishing it', () => {
     expect(
       classifyAgriculture('বাজারে নতুন উদ্যোগ', 'কৃষকদের জন্য নতুন প্রকল্প চালু হলো'),
