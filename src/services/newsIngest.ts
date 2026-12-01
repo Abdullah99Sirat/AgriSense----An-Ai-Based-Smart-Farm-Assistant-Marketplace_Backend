@@ -2,6 +2,7 @@ import { Prisma } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { env } from '../config/env';
 import { AppError } from '../lib/errors';
+import { singleFlight } from '../lib/singleFlight';
 import {
   classifyAgriculture,
   guessCategory,
@@ -268,4 +269,28 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
   }
 
   return result;
+}
+
+const ingestJob = singleFlight<void>();
+
+/**
+ * Starts an ingest without waiting for it.
+ *
+ * The scrape path is deliberately throttled, so a full run can take half a
+ * minute — longer than an HTTP client is willing to wait. The caller gets an
+ * immediate answer and the run reports through the log. Returns false when a
+ * run is already in flight.
+ */
+export function startNewsIngest(reason: string): boolean {
+  return ingestJob.start(async () => {
+    try {
+      const result = await runNewsIngest();
+      console.log(`[news] ingest (${reason})`, JSON.stringify(result));
+    } catch (error) {
+      console.error(
+        `[news] ingest (${reason}) failed:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  });
 }
