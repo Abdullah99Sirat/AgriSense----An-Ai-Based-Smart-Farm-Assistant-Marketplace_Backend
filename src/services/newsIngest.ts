@@ -273,8 +273,10 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
   }
 
   // An empty refresh and an outage produced the same counts, so an operator could
-  // not tell a quiet news day from every feed being down.
-  if (result.failed === result.feeds) {
+  // not tell a quiet news day from every feed being down. Only a run that had
+  // feeds to fail can be in that state: a scrape-only deployment has zero of
+  // both, and 0 === 0 would report a successful crawl as an outage.
+  if (result.feeds > 0 && result.failed === result.feeds) {
     throw new AppError(
       502,
       'rss_unreachable',
