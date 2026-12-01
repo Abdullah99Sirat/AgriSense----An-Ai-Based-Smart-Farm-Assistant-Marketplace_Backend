@@ -29,6 +29,7 @@ export interface NewsIngestResult {
   stale: number;
   scrapedPages: number;
   scrapedArticles: number;
+  failedArticles: number;
 }
 
 interface Candidate {
@@ -121,6 +122,7 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     stale: 0,
     scrapedPages: 0,
     scrapedArticles: 0,
+    failedArticles: 0,
   };
 
   for (const feed of feeds) {
@@ -213,6 +215,20 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     const scraped = await scrapeListings(scrapeUrls);
     result.scrapedPages = scraped.pages;
     result.scrapedArticles = scraped.articles.length;
+    result.failedArticles = scraped.failedArticles;
+
+    // A listing that loaded but whose articles all failed looks identical to a
+    // listing with nothing on it. It is not: the second is a quiet news day and
+    // the first means the crawl is broken.
+    if (scraped.pages > 0 && scraped.articles.length === 0 && scraped.failedArticles > 0) {
+      throw new AppError(
+        502,
+        'scrape_unreachable',
+        'Every scraped article failed',
+        { pages: scraped.pages, failedArticles: scraped.failedArticles },
+        'সংবাদের পাতাগুলো থেকে লেখা আনা যাচ্ছে না।',
+      );
+    }
 
     for (const article of scraped.articles) {
       const gate = classifyAgriculture(article.title, article.summary);

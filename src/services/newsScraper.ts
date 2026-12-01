@@ -63,8 +63,15 @@ const ARTICLE_URL = /^https?:\/\/[^/]+\/[a-z-]+\/news\/\d+$/;
  * Each anchor is inspected only up to the next anchor: the card markup wraps
  * the headline in the link, and looking further would attribute the next card's
  * heading to this one.
+ *
+ * `allowedHost` keeps the crawl on the publisher it was configured for. The URL
+ * shape alone is not a trust boundary: a listing that returned
+ * `https://internal-service/cultivation/news/1` would otherwise be fetched.
+ *
+ * One malformed card is skipped rather than thrown: a character reference the
+ * decoder rejects in a single headline must not cost the whole page.
  */
-export function parseListing(html: string): ListingItem[] {
+export function parseListing(html: string, allowedHost?: string): ListingItem[] {
   const anchors = [...html.matchAll(/<a\s[^>]*href="([^"]+)"[^>]*>/gi)];
   const items: ListingItem[] = [];
   const seen = new Set<string>();
@@ -73,19 +80,30 @@ export function parseListing(html: string): ListingItem[] {
     const match = anchors[index];
     const url = match[1];
     if (!ARTICLE_URL.test(url) || seen.has(url)) continue;
+    if (allowedHost) {
+      try {
+        if (new URL(url).host !== allowedHost) continue;
+      } catch {
+        continue;
+      }
+    }
 
     const start = match.index ?? 0;
     const next = anchors[index + 1];
     const end = next?.index ?? html.length;
     const block = html.slice(start, end);
 
-    const heading = /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i.exec(block);
-    if (!heading) continue;
-    const title = plainText(heading[1]);
-    if (!title) continue;
+    try {
+      const heading = /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i.exec(block);
+      if (!heading) continue;
+      const title = plainText(heading[1]);
+      if (!title) continue;
 
-    seen.add(url);
-    items.push({ url, title });
+      seen.add(url);
+      items.push({ url, title });
+    } catch {
+      continue;
+    }
   }
 
   return items;
@@ -245,8 +263,19 @@ export async function scrapeListings(
 
   const result: ScrapeResult = { pages: 0, articles: [], failedArticles: 0 };
   const seen = new Set<string>();
+  // One clock for the whole crawl. Resetting it per listing let the first
+  // article of each listing reach the same publisher immediately after the
+  // listing request, which is the rate this delay exists to avoid.
+  let lastRequestAt = 0;
 
   for (const listingUrl of listingUrls) {
+    let listingHost = '';
+    try {
+      listingHost = new URL(listingUrl).host;
+    } catch {
+      continue;
+    }
+
     let listingHtml = '';
     try {
       const response = await doFetch(listingUrl, {
@@ -260,13 +289,15 @@ export async function scrapeListings(
     }
     result.pages += 1;
 
-    const listing = parseListing(listingHtml).slice(0, cap);
-    for (const [index, item] of listing.entries()) {
+    const listing = parseListing(listingHtml, listingHost).slice(0, cap);
+    for (const item of listing) {
       if (seen.has(item.url)) continue;
       seen.add(item.url);
-      if (index > 0 && delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
+
+      const wait = lastRequestAt === 0 ? 0 : delayMs - (Date.now() - lastRequestAt);
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      lastRequestAt = Date.now();
+
       try {
         const response = await doFetch(item.url, {
           headers: { Accept: 'text/html', 'User-Agent': USER_AGENT },
@@ -275,6 +306,21 @@ export async function scrapeListings(
         if (!response.ok) {
           result.failedArticles += 1;
           continue;
+        }
+        // A link can point at the publisher and still be redirected off it, so
+        // the host that answered is checked as well as the host that was asked.
+        if (response.url) {
+          let servedBy = '';
+          try {
+            servedBy = new URL(response.url).host;
+          } catch {
+            result.failedArticles += 1;
+            continue;
+          }
+          if (servedBy !== listingHost) {
+            result.failedArticles += 1;
+            continue;
+          }
         }
         result.articles.push(parseArticle(await response.text(), item.url));
       } catch {

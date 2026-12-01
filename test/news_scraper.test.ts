@@ -6,6 +6,7 @@ import {
   parseArticle,
   parseBanglaDate,
   parseListing,
+  scrapeListings,
   scrapeSourceName,
 } from '../src/services/newsScraper';
 import { classifyAgriculture } from '../src/services/rssService';
@@ -126,5 +127,65 @@ describe('the same agriculture gate applies to scraped items', () => {
 
   it('still rejects a non-farming story that slipped onto the listing', () => {
     expect(classifyAgriculture('প্রধানমন্ত্রী বক্তব্য দিলেন', '')).toBe('reject');
+  });
+});
+
+describe('scraper safety guards', () => {
+  it('skips a card whose headline cannot be decoded instead of losing the page', () => {
+    // `&#x110000;` is above the Unicode range, so fromCodePoint throws. Before
+    // the guard, one such card took the whole crawl down with it.
+    const html = [
+      '<a href="https://www.krishibarta24.com/cultivation/news/1"><h2>ভাঙা &#x110000; শিরোনাম</h2></a>',
+      '<a href="https://www.krishibarta24.com/cultivation/news/2"><h2>ঠিক আছে</h2></a>',
+    ].join('\n');
+
+    const items = parseListing(html, 'www.krishibarta24.com');
+
+    expect(items.map((item) => item.url)).toEqual([
+      'https://www.krishibarta24.com/cultivation/news/2',
+    ]);
+  });
+
+  it('ignores article links that leave the publisher', () => {
+    // The path shape is matched, not the host, so without the allowlist a
+    // listing could point the crawler at an internal service.
+    const html = [
+      '<a href="https://internal-service/cultivation/news/9"><h2>অনুপ্রবেশ</h2></a>',
+      '<a href="https://www.krishibarta24.com/cultivation/news/3"><h2>বাংলাদেশ</h2></a>',
+    ].join('\n');
+
+    const items = parseListing(html, 'www.krishibarta24.com');
+
+    expect(items.map((item) => item.url)).toEqual([
+      'https://www.krishibarta24.com/cultivation/news/3',
+    ]);
+  });
+
+  it('keeps the delay between article requests across listings', async () => {
+    const delayMs = 60;
+    const articleRequests: number[] = [];
+    const card = (id: number): string =>
+      `<a href="https://www.krishibarta24.com/cultivation/news/${id}"><h2>শিরোনাম ${id}</h2></a>`;
+
+    const fetchImpl = (async (input: unknown) => {
+      const url = String(input);
+      if (url.includes('/news/')) {
+        articleRequests.push(Date.now());
+        return new Response('<html><title>শিরোনাম</title></html>', { status: 200 });
+      }
+      const id = url.endsWith('/two') ? 2 : 1;
+      return new Response(card(id), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const result = await scrapeListings(
+      ['https://www.krishibarta24.com/cultivation/one', 'https://www.krishibarta24.com/cultivation/two'],
+      { fetchImpl, delayMs },
+    );
+
+    expect(result.articles).toHaveLength(2);
+    // The second article must not follow the first immediately just because a
+    // listing request happened in between.
+    expect(articleRequests).toHaveLength(2);
+    expect(articleRequests[1] - articleRequests[0]).toBeGreaterThanOrEqual(delayMs - 15);
   });
 });
