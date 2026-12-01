@@ -1,7 +1,11 @@
 # Local development override. Not used by `docker compose up` on its own — pass it
-# explicitly:
+# explicitly, and name the sidecar so the api container is not started with it:
 #
-#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d tts
+#
+# `up -d` without the service name starts `api` too, which publishes host port
+# 3000 — the same port `npm run dev` binds. The two cannot run together, and the
+# point of this file is the host-side API reaching the containerised sidecar.
 #
 # The base file deliberately publishes no port for the sidecar: only the api
 # container is meant to reach it. That is right for a deployment, and wrong for
