@@ -1,10 +1,9 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db';
-import { env } from '../config/env';
 import { AppError } from '../lib/errors';
 import { isVendorVerified } from '../lib/serializers';
 import type { AuthRequest } from '../middleware/authMiddleware';
-import { isAgricultureRelated, parseRss, plainText } from '../services/rssService';
+import { runNewsIngest } from '../services/newsIngest';
 
 /** The enum values the app can render; anything else is a client mistake. */
 const CATEGORIES = ['DISEASE', 'PEST', 'VIRUS', 'NUTRIENT_DEFICIENCY', 'WEATHER', 'MARKET', 'ADVISORY'] as const;
@@ -244,77 +243,13 @@ export const createNews = async (req: AuthRequest, res: Response): Promise<void>
 };
 
 /**
- * Pulls the configured feeds and stores new items as DRAFTS.
+ * Pulls the configured feeds and stores what the relevance gate accepts.
  *
- * Nothing here publishes: an RSS feed is not a verified source, and a farmer
- * acting on an unmoderated headline is exactly the failure this table exists to
- * prevent.
+ * A strong agriculture term in the title publishes immediately; everything else
+ * lands in the draft queue for a human. The daily scheduler calls the same
+ * service, so a manual run and a scheduled run cannot drift apart.
  */
 export const ingestNews = async (_req: AuthRequest, res: Response): Promise<void> => {
-  const feeds = env.RSS_FEEDS.split(',')
-    .map((feed) => feed.trim())
-    .filter(Boolean);
-
-  if (feeds.length === 0) {
-    throw new AppError(
-      503,
-      'rss_not_configured',
-      'RSS_FEEDS is empty',
-      undefined,
-      'কোনো সংবাদ উৎস এখনো যুক্ত হয়নি।',
-    );
-  }
-
-  let created = 0;
-  let skipped = 0;
-  let filtered = 0;
-
-  for (const feed of feeds) {
-    let xml = '';
-    try {
-      const response = await fetch(feed, { headers: { Accept: 'application/rss+xml, application/xml' } });
-      if (!response.ok) continue;
-      xml = await response.text();
-    } catch {
-      continue;
-    }
-
-    const parsed = parseRss(xml);
-    const host = (() => {
-      try {
-        return new URL(feed).host;
-      } catch {
-        return feed;
-      }
-    })();
-
-    for (const item of parsed) {
-      // General news feeds carry plenty of politics and sport; a draft queue
-      // full of it is useless to an admin.
-      if (!isAgricultureRelated(item.title, item.summary)) {
-        filtered += 1;
-        continue;
-      }
-      const externalId = `rss:${item.link}`.slice(0, 290);
-      const existing = await prisma.newsItem.findUnique({ where: { externalId }, select: { id: true } });
-      if (existing) {
-        skipped += 1;
-        continue;
-      }
-      await prisma.newsItem.create({
-        data: {
-          titleBn: plainText(item.title).slice(0, 190),
-          summaryBn: plainText(item.summary).slice(0, 2000),
-          sourceName: host,
-          sourceUrl: item.link,
-          externalId,
-          status: 'DRAFT',
-          publishedAt: item.publishedAt,
-        },
-      });
-      created += 1;
-    }
-  }
-
-  res.status(200).json({ success: true, created, skipped, filtered, feeds: feeds.length });
+  const result = await runNewsIngest();
+  res.status(200).json({ success: true, ...result });
 };
