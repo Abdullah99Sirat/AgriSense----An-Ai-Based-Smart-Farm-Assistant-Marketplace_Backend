@@ -55,6 +55,16 @@ const envSchema = z.object({
   WEATHER_CACHE_MINUTES: z.coerce.number().int().min(1).max(180).default(15),
   /// Comma-separated RSS URLs for the Krishi Barta ingest.
   RSS_FEEDS: z.string().default(''),
+  /// Run the Krishi Barta ingest once a day inside the API process.
+  NEWS_INGEST_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  /// Local hour (Asia/Dhaka, UTC+6) the daily ingest runs. 6 = 06:00.
+  NEWS_INGEST_HOUR: z.coerce.number().int().min(0).max(23).default(6),
+  /// Drop feed items older than this. A daily feed that surfaces a week-old
+  /// story is worse than an empty one.
+  NEWS_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(30).default(5),
   /// Google Cloud Text-to-Speech key (not the Gemini AI Studio key).
   GOOGLE_TTS_API_KEY: z.string().optional(),
   /// Local bangla-tts sidecar (`agrisense_tts/`). Needs no API key, but requires
