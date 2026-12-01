@@ -55,6 +55,10 @@ const envSchema = z.object({
   WEATHER_CACHE_MINUTES: z.coerce.number().int().min(1).max(180).default(15),
   /// Comma-separated RSS URLs for the Krishi Barta ingest.
   RSS_FEEDS: z.string().default(''),
+  /// Comma-separated category/listing pages for agriculture sites that publish
+  /// no feed. Articles are fetched once each, throttled, and credited with a
+  /// link back. Empty disables the scraper.
+  NEWS_SCRAPE_URLS: z.string().default(''),
   /// Run the Krishi Barta ingest once a day inside the API process.
   NEWS_INGEST_ENABLED: z
     .enum(['true', 'false'])
