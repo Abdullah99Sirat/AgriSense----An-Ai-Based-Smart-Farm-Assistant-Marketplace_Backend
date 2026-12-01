@@ -53,11 +53,30 @@ describe('Krishi Barta relevance gate', () => {
     ).toBe('review');
   });
 
+  it('does not read a conjunct continuation as the term itself', () => {
+    // `ক্ষেত্র` ("field of activity") starts with `ক্ষেত` (a paddy field) but the
+    // hasanta means the stem runs on into a different word.
+    expect(classifyAgriculture('শিক্ষা ক্ষেত্রে নতুন নীতি ঘোষণা', '')).toBe('reject');
+    // `পাটাতন` (a deck) starts with `পাট` (jute).
+    expect(classifyAgriculture('পাটাতন ভেঙে সেতুতে যান চলাচল বন্ধ', '')).toBe('reject');
+  });
+
+  it('does not read any spelling of ধানমন্ডি as paddy', () => {
+    expect(classifyAgriculture('ধানমন্ডিতে সড়ক দুর্ঘটনা', '')).toBe('reject');
+    expect(classifyAgriculture('ধানমণ্ডিতে সড়ক দুর্ঘটনা', '')).toBe('reject');
+    expect(classifyAgriculture('ধানমণ্ডীতে সড়ক দুর্ঘটনা', '')).toBe('reject');
+  });
+
   it('badges the card with the topic it actually matches', () => {
     expect(guessCategory('আলুর দাম বেড়েছে', '')).toBe('MARKET');
     expect(guessCategory('পোকা আক্রমণে ক্ষতি', '')).toBe('PEST');
     expect(guessCategory('টমেটোতে ভাইরাস', '')).toBe('DISEASE');
     expect(guessCategory('চাষের নতুন পদ্ধতি', '')).toBe('ADVISORY');
+  });
+
+  it('does not read দাম inside বাদাম as a price', () => {
+    // `বাদাম` (peanut) contains `দাম` (price); a pest report is not market news.
+    expect(guessCategory('বাদামে পোকার আক্রমণ', '')).toBe('PEST');
   });
 });
 

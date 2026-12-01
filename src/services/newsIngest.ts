@@ -1,3 +1,4 @@
+import { Prisma } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { env } from '../config/env';
 import { AppError } from '../lib/errors';
@@ -15,6 +16,7 @@ const FUTURE_TOLERANCE_MS = 6 * 3_600_000;
 
 export interface NewsIngestResult {
   feeds: number;
+  failed: number;
   created: number;
   published: number;
   drafts: number;
@@ -46,6 +48,7 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
   const newestAllowed = now.getTime() + FUTURE_TOLERANCE_MS;
   const result: NewsIngestResult = {
     feeds: feeds.length,
+    failed: 0,
     created: 0,
     published: 0,
     drafts: 0,
@@ -57,12 +60,20 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
   for (const feed of feeds) {
     let xml = '';
     try {
+      // The deadline covers the body read as well as the request: a feed that
+      // accepts the connection and then stalls would otherwise hold this loop —
+      // and the admin request, and the scheduler's next run — indefinitely.
       const response = await fetch(feed, {
         headers: { Accept: 'application/rss+xml, application/xml' },
+        signal: AbortSignal.timeout(env.RSS_FETCH_TIMEOUT_MS),
       });
-      if (!response.ok) continue;
+      if (!response.ok) {
+        result.failed += 1;
+        continue;
+      }
       xml = await response.text();
     } catch {
+      result.failed += 1;
       continue;
     }
 
@@ -75,7 +86,17 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     })();
 
     for (const item of parseRss(xml)) {
-      const gate = classifyAgriculture(item.title, item.summary);
+      // Classify what will actually be shown, not the feed's markup: an
+      // attribute value or a tag name can satisfy a term that the rendered text
+      // does not contain.
+      const titleText = plainText(item.title);
+      // `parseRss` falls back to the headline when a feed carries no
+      // description, so the card has something to show. That fallback must not
+      // reach the gate, or two weak words in a headline count twice and a
+      // headline-only item is queued as if its body agreed with it.
+      const summaryText = item.summary === item.title ? '' : plainText(item.summary);
+
+      const gate = classifyAgriculture(titleText, summaryText);
       if (gate === 'reject') {
         result.rejected += 1;
         continue;
@@ -108,23 +129,46 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
       // waits for a human, which is the existing contract for this table.
       const publish = gate === 'auto';
 
-      await prisma.newsItem.create({
-        data: {
-          titleBn: plainText(item.title).slice(0, 190),
-          summaryBn: plainText(item.summary).slice(0, 2000),
-          category: guessCategory(item.title, item.summary),
-          sourceName: host,
-          sourceUrl: item.link,
-          externalId,
-          status: publish ? 'PUBLISHED' : 'DRAFT',
-          publishedAt,
-        },
-      });
+      try {
+        await prisma.newsItem.create({
+          data: {
+            titleBn: titleText.slice(0, 190),
+            summaryBn: plainText(item.summary).slice(0, 2000),
+            category: guessCategory(titleText, summaryText),
+            sourceName: host,
+            sourceUrl: item.link,
+            externalId,
+            status: publish ? 'PUBLISHED' : 'DRAFT',
+            publishedAt,
+          },
+        });
+      } catch (error) {
+        // The check above is not a reservation: a scheduled run and a manual one
+        // can both look before either inserts. The unique constraint is the real
+        // guard, so losing that race means "already have it", not a failed run.
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          result.skipped += 1;
+          continue;
+        }
+        throw error;
+      }
 
       result.created += 1;
       if (publish) result.published += 1;
       else result.drafts += 1;
     }
+  }
+
+  // An empty refresh and an outage produced the same counts, so an operator could
+  // not tell a quiet news day from every feed being down.
+  if (result.failed === result.feeds) {
+    throw new AppError(
+      502,
+      'rss_unreachable',
+      'Every configured feed failed',
+      { failed: result.failed },
+      'সংবাদের উৎসগুলোতে এখন পৌঁছানো যাচ্ছে না।',
+    );
   }
 
   return result;

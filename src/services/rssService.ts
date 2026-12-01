@@ -77,9 +77,11 @@ export function parseRss(xml: string): RssItem[] {
  * human. Everything else is rejected.
  */
 const STRONG_TERMS: RegExp[] = [
-  /কৃষি/, /কৃষক/, /ধান(?!মন্ডি|মণ্ডি)/, /আলু/, /টমেটো/, /সবজি/, /ফসল/, /ফলন/,
+  // `ধানমন্ডি`/`ধানমণ্ডি`/`ধানমণ্ডী` is a Dhaka neighbourhood, not paddy; all
+  // three spellings are in circulation.
+  /কৃষি/, /কৃষক/, /ধান(?!ম[নণ]্?[ডদ][িী])/, /আলু/, /টমেটো/, /সবজি/, /ফসল/, /ফলন/,
   /বীজ/, /সেচ/, /কীটনাশক/, /বালাইনাশক/, /ইউরিয়া/, /জৈব সার/, /সারের দাম/,
-  /গম/, /ভুট্টা/, /পেঁয়াজ/, /মরিচ/, /বেগুন/, /পাট/, /চাষ/, /খামার/,
+  /গম/, /ভুট্টা/, /পেঁয়াজ/, /মরিচ/, /বেগুন/, /পাট(?!া)/, /চাষ/, /খামার/,
   /গবাদিপশু/, /মুরগি/, /হাঁস/, /ট্রাক্টর/, /ক্ষেত/, /বাগান/, /ফলগাছ/,
   /নারকেল/, /মাছ/, /দুধ/,
 ];
@@ -92,14 +94,23 @@ const WEAK_TERMS: RegExp[] = [
 ];
 
 const BANGLA_LETTER = /[\u0980-\u09FF]/;
+/// The virama that joins consonants into a conjunct.
+const HASANTA = '\u09CD';
 
 /**
- * A term only counts when it starts a word.
+ * A term only counts when it starts a word and does not run on into a longer
+ * conjunct.
  *
  * Bangla compounds glue words without a separator — `প্রধানমন্ত্রী` contains
  * `ধান` — while suffixes attach just as tightly — `ধানের` must still match. So
  * the check is "no Bengali letter immediately before the match", not a `\b`
  * anchor, which would also accept `প্রধান`.
+ *
+ * The same reasoning applies at the end, and only there: a hasanta right after
+ * the match means the stem is the first half of a longer conjunct, so `ক্ষেত্র`
+ * (a general word for "field of activity") is not `ক্ষেত` (a paddy field) and
+ * `পাটাতন` is not `পাট`. Suffixes never begin with a hasanta, so `ধানের` and
+ * `ধানক্ষেতে` still match.
  */
 function matchesWordStart(patterns: RegExp[], text: string): boolean {
   for (const pattern of patterns) {
@@ -107,6 +118,8 @@ function matchesWordStart(patterns: RegExp[], text: string): boolean {
     let match: RegExpExecArray | null;
     while ((match = scan.exec(text)) !== null) {
       const before = match.index === 0 ? '' : text[match.index - 1];
+      const after = text[match.index + match[0].length];
+      if (after === HASANTA) continue;
       if (!before || !BANGLA_LETTER.test(before)) return true;
     }
   }
@@ -142,10 +155,13 @@ export function guessCategory(
   summary: string,
 ): 'MARKET' | 'WEATHER' | 'PEST' | 'DISEASE' | 'ADVISORY' {
   const text = `${title} ${summary}`;
-  if (/দাম|বাজার|মূল্য|রপ্তানি|আমদানি/.test(text)) return 'MARKET';
-  if (/আবহাওয়া|বৃষ্টি|ঘূর্ণিঝড়|বন্যা|খরা|শৈত্য|তাপদাহ/.test(text)) return 'WEATHER';
-  if (/পোকা|কীট|মাছি|মাকড়/.test(text)) return 'PEST';
-  if (/রোগ|ভাইরাস|ব্লাস্ট|মড়ক|পচন/.test(text)) return 'DISEASE';
+  // Same word-start rule as the gate: a bare substring match reads `দাম` inside
+  // `বাদাম` (peanut) as a price signal, which files a pest report under MARKET.
+  const any = (patterns: RegExp[]): boolean => matchesWordStart(patterns, text);
+  if (any([/দাম/, /বাজার/, /মূল্য/, /রপ্তানি/, /আমদানি/])) return 'MARKET';
+  if (any([/আবহাওয়া/, /বৃষ্টি/, /ঘূর্ণিঝড়/, /বন্যা/, /খরা/, /শৈত্য/, /তাপদাহ/])) return 'WEATHER';
+  if (any([/পোকা/, /কীট/, /মাছি/, /মাকড়/])) return 'PEST';
+  if (any([/রোগ/, /ভাইরাস/, /ব্লাস্ট/, /মড়ক/, /পচন/])) return 'DISEASE';
   return 'ADVISORY';
 }
 

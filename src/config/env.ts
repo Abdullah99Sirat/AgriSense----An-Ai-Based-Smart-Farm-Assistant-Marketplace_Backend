@@ -65,6 +65,10 @@ const envSchema = z.object({
   /// Drop feed items older than this. A daily feed that surfaces a week-old
   /// story is worse than an empty one.
   NEWS_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(30).default(5),
+  /// Deadline for one feed, covering both the request and the body read. The
+  /// ingest loop is sequential, and the scheduler waits for it to settle, so a
+  /// feed that stalls would hold up every feed after it and the next day's run.
+  RSS_FETCH_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(15_000),
   /// Google Cloud Text-to-Speech key (not the Gemini AI Studio key).
   GOOGLE_TTS_API_KEY: z.string().optional(),
   /// Local bangla-tts sidecar (`agrisense_tts/`). Needs no API key, but requires

@@ -46,6 +46,10 @@ export function startNewsScheduler(): void {
     // table is filled immediately instead of waiting for tomorrow's hour.
     try {
       const newest = await prisma.newsItem.findFirst({
+        // Only ingested rows count as evidence of a refresh. An expert draft
+        // written this morning says nothing about whether the feeds were read,
+        // and treating it as proof would skip the catch-up entirely.
+        where: { externalId: { not: null } },
         orderBy: { createdAt: 'desc' },
         select: { createdAt: true },
       });
