@@ -21,6 +21,7 @@ import newsRoutes from './routes/newsRoutes';
 import { orderRouter, vendorRatingRouter } from './routes/orderRoutes';
 import weatherRoutes from './routes/weatherRoutes';
 import { calendarRouter, cropRouter, metaRouter } from './routes/cropRoutes';
+import produceRoutes from './routes/produceRoutes';
 
 const app = express();
 
@@ -95,6 +96,19 @@ if (env.NODE_ENV !== 'production') {
   app.use('/uploads', express.static(uploadsDir));
 }
 
+// Profile photos. Kept out of `uploads/` because that directory is rotated for
+// temporary scans; a photo deleted after a day would leave every account back
+// on its initials. This mount only serves the development fallback used when no
+// bucket credentials are set: production stores photos in a public Supabase
+// bucket and serves them from its public object URL instead.
+const avatarsDir = path.join(__dirname, '../avatar-uploads');
+if (!fs.existsSync(avatarsDir)) {
+  fs.mkdirSync(avatarsDir, { recursive: true });
+}
+if (env.NODE_ENV !== 'production') {
+  app.use('/avatars', express.static(avatarsDir));
+}
+
 // Every /api route gets a ceiling. Routers that already apply a tighter limiter
 // (auth, AI) keep it; this only covers the ones that had none.
 app.use('/api', apiLimiter);
@@ -118,6 +132,7 @@ app.use('/api/news', newsRoutes);
 app.use('/api/weather', weatherRoutes);
 app.use('/api/meta', metaRouter);
 app.use('/api/crops', cropRouter);
+app.use('/api/produce', produceRoutes);
 // The app calls the calendar at the top level (`GET /calendar?crop=`).
 app.use('/api/calendar', calendarRouter);
 

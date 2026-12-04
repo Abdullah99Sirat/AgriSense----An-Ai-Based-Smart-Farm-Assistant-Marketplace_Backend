@@ -1,4 +1,15 @@
 import type { Prisma } from '../generated/prisma/client';
+import { avatarPublicUrl } from '../services/storageService';
+
+/**
+ * The avatar column holds a reference (`storage:avatars/abc.jpg` in production,
+ * `/avatars/abc.jpg` in development), not a URL, so the same row keeps working
+ * when the host or bucket changes. The app needs an absolute URL to hand to
+ * `Image.network`, so it is composed at the edge here.
+ */
+function absoluteAvatar(stored: string | null | undefined): string | null {
+  return avatarPublicUrl(stored);
+}
 
 /**
  * The public projection of a user. passwordHash, tokenVersion, lockout state
@@ -19,6 +30,9 @@ export const publicUserSelect = {
   /// until the profile screen happened to be opened.
   voiceGender: true,
   createdAt: true,
+  /// Every role can set one, so it belongs in the shared projection rather than
+  /// in each role's branch.
+  avatarUrl: true,
   farmerProfile: {
     select: { landSize: true, cropPreferences: true, farmLocation: true },
   },
@@ -79,6 +93,7 @@ export function toPublicUser(user: PublicUserRecord) {
     status: user.status.toLowerCase(),
     district: user.location ?? null,
     farm_size: user.farmerProfile?.landSize ?? null,
+    avatar_url: absoluteAvatar(user.avatarUrl),
     crop_preferences: parseCropPreferences(user.farmerProfile?.cropPreferences),
     language: 'bn',
     high_contrast: false,
