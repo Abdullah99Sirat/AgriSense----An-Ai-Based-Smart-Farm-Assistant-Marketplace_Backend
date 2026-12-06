@@ -188,8 +188,13 @@ export async function getAuction(req: AuthRequest, res: Response): Promise<void>
     auction: auctionWindowForWire(window),
     page,
     has_more: hasMore,
-    // Open lots first, then the last day's sales underneath them.
-    lots: [...lots, ...sold].map((lot) => lotWire(lot, viewer)),
+    // Open lots first, then the last day's sales underneath them. A lot can
+    // settle between the two reads — it is in `lots` as `ACTIVE` and in `sold`
+    // as `SOLD` — and the same card twice would give the grid a duplicate key.
+    lots: [
+      ...lots,
+      ...sold.filter((lot) => !lots.some((open) => open.id === lot.id)),
+    ].map((lot) => lotWire(lot, viewer)),
   });
 }
 
@@ -203,7 +208,11 @@ export async function getAuction(req: AuthRequest, res: Response): Promise<void>
 export async function getAuctionHistory(req: AuthRequest, res: Response): Promise<void> {
   const now = new Date();
   const viewer = await viewerProfiles(req);
-  const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+  // `Number('1.5')` is not a page and `Number('Infinity')` is not a skip; both
+  // reached Prisma before. Whole, positive, and bounded.
+  const requested = Number(req.query.page ?? 1);
+  const page =
+    Number.isInteger(requested) && requested > 0 ? Math.min(requested, 10_000) : 1;
   const cutoff = new Date(now.getTime() - RECENT_SALE_MS);
 
   const rows = await prisma.cropLot.findMany({

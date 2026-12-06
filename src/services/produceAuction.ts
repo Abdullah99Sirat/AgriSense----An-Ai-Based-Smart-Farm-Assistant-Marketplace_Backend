@@ -43,14 +43,6 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
   });
 
   let sold = 0;
-  /** Deals to announce once the money is committed, never before. */
-  const settled: Array<{
-    title: string;
-    rate: number;
-    quantityKg: number;
-    farmerUserId: string;
-    buyerUserId: string | null;
-  }> = [];
 
   for (const lot of due) {
     const vendorId = lot.currentBidderId!;
@@ -94,62 +86,96 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
 
     if (!soldNow) continue;
     sold += 1;
-    settled.push({
+
+    // Announced as each sale commits, not collected and sent at the end: a later
+    // lot's transaction failing would leave this one sold and unannounced, and
+    // the retry cannot repair it — the lot is no longer `ACTIVE`.
+    await announceSale({
       title: lot.title,
-      rate,
       quantityKg: lot.quantityKg,
+      rate,
       farmerUserId: lot.farmer.userId,
       buyerUserId: lot.currentBidder?.userId ?? null,
     });
   }
 
-  // Outside the transaction on purpose: a notification is a courtesy, and a
-  // failure to store one must not roll back a sale that already happened.
-  for (const deal of settled) {
-    const maunds = Math.round((deal.quantityKg / MAUND_KG) * 10) / 10;
-    const total = Math.round(totalFor(deal.quantityKg, deal.rate));
-    await notify({
-      userId: deal.farmerUserId,
-      kind: 'auction',
-      titleBn: 'আপনার ফসল নিলামে বিক্রি হয়েছে',
-      bodyBn: `${deal.title} — ${maunds} মণ, ৳${deal.rate}/মণ, মোট ৳${total}।`,
-    });
-    if (deal.buyerUserId) {
-      await notify({
-        userId: deal.buyerUserId,
-        kind: 'auction',
-        titleBn: 'নিলামে আপনার দামেই ফসলটি এসেছে',
-        bodyBn: `${deal.title} — ${maunds} মণ, ৳${deal.rate}/মণ, মোট ৳${total}।`,
-      });
-    }
-  }
-
   // A lot nobody bid on simply runs out of time; one with a live bid already
   // sold above, so it is excluded here rather than closed under the bidder.
-  const expired = await prisma.cropLot.updateMany({
+  //
+  // Claimed one at a time, so the announcement names exactly the rows this tick
+  // closed. A time-window query — "changed in the last second" — is matched by
+  // two overlapping ticks, and matches nothing at all when the API's clock runs
+  // behind Postgres, silently, because the rows are already EXPIRED either way.
+  const unbid = await prisma.cropLot.findMany({
     where: { status: 'ACTIVE', expiresAt: { lte: now }, currentBidderId: null },
-    data: { status: 'EXPIRED' },
+    select: { id: true, title: true, farmer: { select: { userId: true } } },
   });
 
-  // Only the rows this statement just closed. `updatedAt` is the marker, so a
-  // lot that expired yesterday is not announced again on every tick.
-  if (expired.count > 0) {
-    const closed = await prisma.cropLot.findMany({
-      where: { status: 'EXPIRED', updatedAt: { gte: new Date(now.getTime() - 1_000) } },
-      select: { title: true, farmer: { select: { userId: true } } },
-      take: 200,
+  let expired = 0;
+  for (const lot of unbid) {
+    const closed = await prisma.cropLot.updateMany({
+      where: { id: lot.id, status: 'ACTIVE', currentBidderId: null },
+      data: { status: 'EXPIRED' },
     });
-    for (const lot of closed) {
-      await notify({
-        userId: lot.farmer.userId,
-        kind: 'auction',
-        titleBn: 'নিলামের সময় শেষ, কেউ দাম দেয়নি',
-        bodyBn: `${lot.title} — আবার নিলামে দিতে পারেন।`,
-      });
-    }
+    if (closed.count === 0) continue;
+    expired += 1;
+    await announceExpiry({ title: lot.title, farmerUserId: lot.farmer.userId });
   }
 
-  return { sold, expired: expired.count };
+  return { sold, expired };
+}
+
+/**
+ * A notification is a courtesy, and it is sent after the money is committed.
+ *
+ * Logged and swallowed rather than thrown: one failure must not stop the next
+ * announcement, and must not fail a tick whose sales already went through.
+ */
+async function announce(entry: Parameters<typeof notify>[0]): Promise<void> {
+  try {
+    await notify(entry);
+  } catch (error) {
+    console.warn(
+      '[auction] notification failed:',
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+async function announceSale(deal: {
+  title: string;
+  quantityKg: number;
+  rate: number;
+  farmerUserId: string;
+  buyerUserId: string | null;
+}): Promise<void> {
+  const maunds = Math.round((deal.quantityKg / MAUND_KG) * 10) / 10;
+  const total = Math.round(totalFor(deal.quantityKg, deal.rate));
+  const bodyBn = `${deal.title} — ${maunds} মণ, ৳${deal.rate}/মণ, মোট ৳${total}।`;
+
+  await announce({
+    userId: deal.farmerUserId,
+    kind: 'auction',
+    titleBn: 'আপনার ফসল নিলামে বিক্রি হয়েছে',
+    bodyBn,
+  });
+  if (deal.buyerUserId) {
+    await announce({
+      userId: deal.buyerUserId,
+      kind: 'auction',
+      titleBn: 'নিলামে আপনার দামেই ফসলটি এসেছে',
+      bodyBn,
+    });
+  }
+}
+
+async function announceExpiry(lot: { title: string; farmerUserId: string }): Promise<void> {
+  await announce({
+    userId: lot.farmerUserId,
+    kind: 'auction',
+    titleBn: 'নিলামের সময় শেষ, কেউ দাম দেয়নি',
+    bodyBn: `${lot.title} — আবার নিলামে দিতে পারেন।`,
+  });
 }
 
 /**
