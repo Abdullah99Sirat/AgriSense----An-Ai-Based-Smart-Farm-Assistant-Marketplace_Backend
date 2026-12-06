@@ -94,12 +94,25 @@ describe('findDiseaseMentionedIn', () => {
     expect(idOf('টমেটোতে আগাম ধসা', 'Tomato')).toBe('TOM_EB');
   });
 
+  it('matches a disease whose name carries its crop', () => {
+    // Wheat blast is labelled "গমের ব্লাস্ট"; the question says "গমে ব্লাস্ট".
+    // Neither contains the other, and widening would have answered a wheat
+    // question with the rice protocol — found: true, wrong crop.
+    expect(idOf('গমে ব্লাস্ট রোগের চিকিৎসা', 'Wheat')).toBe('WHEAT_BLAST');
+  });
+
+  it('never swaps the crop when the named crop has no such disease', () => {
+    // "আমার" contains "আম" (mango), and mango has no blast. Widening would have
+    // returned the rice protocol under a mango question; instead the caller
+    // gets no filter and falls through to vector search.
+    expect(findDiseaseMentionedIn('আমার জমিতে ব্লাস্ট রোগ', 'Mango')).toBeNull();
+  });
+
   it('reports the crop that owns the disease, not the hint', () => {
-    // "আমার" contains "আম" (mango). The widened lookup finds rice blast, and
-    // the mention must carry Rice — a caller that re-applied the mango hint
-    // would filter the protocol it had just found back out.
-    const mention = findDiseaseMentionedIn('আমার জমিতে ব্লাস্ট রোগ', 'Mango');
-    expect(mention).toEqual({ diseaseId: 'RICE_BLAST', crop: 'Rice' });
+    // A hint that is only a prefix of a longer word is still worth narrowing
+    // with when it does resolve: the answer carries its own crop.
+    const mention = findDiseaseMentionedIn('আমের গাছে পাউডারি মিলডিউ', 'Mango');
+    expect(mention).toEqual({ diseaseId: 'MNG_PM', crop: 'Mango' });
   });
 
   it('says nothing for a symptom with no disease name in it', () => {

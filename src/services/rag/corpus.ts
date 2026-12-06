@@ -283,6 +283,31 @@ export interface DiseaseMention {
 }
 
 /**
+ * The part of a disease name that is not the crop it belongs to.
+ *
+ * `গমের ব্লাস্ট` is "wheat's blast"; a farmer asking about `গমে ব্লাস্ট` says the
+ * same thing with a different case ending, and neither form contains the other
+ * as a string. When a name opens with its own crop's Bangla name, the remainder
+ * is what identifies the disease, and it is only ever compared inside that
+ * crop's pool — so stripping `গম` cannot turn a rice disease into a wheat one.
+ *
+ * Returns an empty string when the name does not start with the crop, which is
+ * the common case and leaves the full-name match untouched.
+ */
+function cropQualifiedRemainder(name: string, cropBn: string | undefined): string {
+  const normalizedName = normalizeBangla(name);
+  const normalizedCrop = normalizeBangla(cropBn ?? '');
+  if (!normalizedCrop || !normalizedName.startsWith(normalizedCrop)) return '';
+
+  // A genitive or locative ending leaves its consonant behind once the vowel
+  // signs are gone: "গমের" normalises to "গমর".
+  return normalizedName
+    .slice(normalizedCrop.length)
+    .trim()
+    .replace(/^[রতক]\s+/, '');
+}
+
+/**
  * A corpus name without its parenthetical annotation.
  *
  * `Early Blight (Alternaria leaf blight)` is the tomato entry's label, so a
@@ -329,7 +354,8 @@ export function findDiseaseMentionedIn(
     for (const entity of pool) {
       for (const raw of [entity.disease_bn, entity.disease_en]) {
         if (!raw) continue;
-        for (const candidate of [raw, stripAnnotation(raw)]) {
+        const remainder = cropQualifiedRemainder(raw, entity.crop_bn);
+        for (const candidate of [raw, stripAnnotation(raw), remainder]) {
           const needle = normalizeBangla(candidate);
           // One- and two-character names would match half the language.
           if (needle.length < 3 || !haystack.includes(needle)) continue;
@@ -350,21 +376,19 @@ export function findDiseaseMentionedIn(
     return best;
   };
 
-  // Narrow to the hinted crop first. A hit there is the farmer's own crop and
-  // wins outright; an ambiguous hit inside one crop is still ambiguous.
-  if (crop) {
-    const scoped = longestIn(corpus.byCrop.get(crop) ?? []);
-    if (scoped) {
-      if (scoped.ids.size !== 1) return null;
-      return { diseaseId: [...scoped.ids][0], crop: [...scoped.crops][0] };
-    }
-  }
+  // A named crop scopes the search and nothing else. If the question says
+  // "গমে" and no wheat disease carries that name, the answer is not "here is a
+  // rice one" — the caller falls through to vector search, which may find
+  // nothing or may find wheat blast on its own merits, but never swaps the crop
+  // behind the farmer's back. That widening was the earlier behaviour, and it
+  // reported a rice protocol as a confident answer to a wheat question.
+  const pool = crop ? corpus.byCrop.get(crop) ?? [] : corpus.entities;
+  const best = longestIn(pool);
 
-  // Nothing in that crop, so the hint was wrong (or absent): widen, and accept
-  // the answer only if exactly one disease carries the name.
-  const wide = longestIn(corpus.entities);
-  if (!wide || wide.ids.size !== 1) return null;
-  return { diseaseId: [...wide.ids][0], crop: [...wide.crops][0] };
+  // An ambiguous name is not an answer: `বাদামী দাগ` is both rice and wheat
+  // brown spot, and picking one would ground the reply on corpus order.
+  if (!best || best.ids.size !== 1) return null;
+  return { diseaseId: [...best.ids][0], crop: [...best.crops][0] };
 }
 
 export function corpusPromptCatalog(): string {
