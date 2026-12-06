@@ -190,6 +190,17 @@ function extractRegulatoryWarnings(entity: KnowledgeEntity | undefined): string[
 
 export interface VoiceAssistantResult {
   reply: string;
+  /**
+   * Which retrieval system produced this answer.
+   *
+   * Two of them can answer an agronomy question — this one, from the protocol
+   * corpus, and the conversation service, from a graph over the same corpus
+   * plus dialect data. The caller needs to tell them apart before it presents a
+   * pesticide dose: only this one is guaranteed to have taken it from a
+   * protocol chunk. The endpoint is not enough, because routing between them
+   * will move behind a single entry point.
+   */
+  system: 'disease_kb';
   intent?: 'NAVIGATE_MARKET' | 'NAVIGATE_WEATHER' | 'NAVIGATE_SCAN' | 'AGRI_ADVICE';
   found?: boolean;
   sources?: VoiceAssistantSource[];
@@ -530,6 +541,7 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
   if (cleanQuery.includes('বাজার') || cleanQuery.includes('হাট') || cleanQuery.includes('পণ্য') || cleanQuery.includes('মার্কেট')) {
     return {
       reply: 'আপনাকে কৃষি হাটে নিয়ে যাওয়া হচ্ছে। এখানে আপনি বীজ, সার ও কৃষি সরঞ্জাম কিনতে পারবেন।',
+      system: 'disease_kb',
       intent: 'NAVIGATE_MARKET'
     };
   }
@@ -537,6 +549,7 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
   if (cleanQuery.includes('আবহাওয়া') || cleanQuery.includes('বৃষ্টি') || cleanQuery.includes('তাপমাত্রা')) {
     return {
       reply: 'আপনার এলাকার আবহাওয়া এবং সেচ পরামর্শ দেখতে আবহাওয়া পেজে নিয়ে যাচ্ছি।',
+      system: 'disease_kb',
       intent: 'NAVIGATE_WEATHER'
     };
   }
@@ -544,6 +557,7 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
   if (cleanQuery.includes('স্ক্যান') || cleanQuery.includes('ছবি তুলব') || cleanQuery.includes('ক্যামেরা')) {
     return {
       reply: 'পাতার ছবি তোলার জন্য স্ক্যানার ক্যামেরা খোলা হচ্ছে।',
+      system: 'disease_kb',
       intent: 'NAVIGATE_SCAN'
     };
   }
@@ -588,6 +602,7 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
     return {
       reply:
         'এই প্রশ্নের নির্ভরযোগ্য উত্তর আমার কাছে নেই। নিকটস্থ কৃষি কর্মকর্তা বা বিশেষজ্ঞের সাথে পরামর্শ করুন।',
+      system: 'disease_kb',
       intent: 'AGRI_ADVICE',
       found: false,
       sources: [],
@@ -617,6 +632,7 @@ RULES:
 
   return {
     reply: replyText,
+    system: 'disease_kb',
     intent: 'AGRI_ADVICE',
     found: true,
     sources,

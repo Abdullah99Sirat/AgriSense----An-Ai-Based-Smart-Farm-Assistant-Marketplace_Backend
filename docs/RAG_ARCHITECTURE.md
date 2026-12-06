@@ -7,11 +7,11 @@ system that has not merged.
 
 ## What each one is for
 
-| | **1. Disease knowledge** | **2. Crop advice** | **3. Dialect (RAG-Anything)** |
+| | **1. Disease knowledge** | **2. Crop advice** | **3. Conversation (RAG-Anything)** |
 |---|---|---|---|
 | Status | **on `main`** | PR #69, not merged | PR #68, not merged |
-| Answers | "what is wrong with this leaf, and what does the official protocol say" | "what should I grow in this soil, this season" | "what do people in this region actually say" |
-| Corpus | `agrisense_ai/data/agrisense_knowledge_chunks.jsonl` — 48 diseases, 70 measures | `agrisense_ai/data/crop_advice_dataset.json` — 25 crops, expanded to 81 chunks | `BanglaDial.csv` + `dialect_lexicon.json`, and by default the disease corpus too |
+| Answers | "what is wrong with this leaf, and what does the official protocol say" | "what should I grow in this soil, this season" | the chat box and voice control: conversation, dialect, and agronomy questions asked in words |
+| Corpus | `agrisense_ai/data/agrisense_knowledge_chunks.jsonl` — 48 diseases, 70 measures | `agrisense_ai/data/crop_advice_dataset.json` — 25 crops, expanded to 81 chunks | `BanglaDial.csv` + `dialect_lexicon.json` **and the same disease chunks**, deliberately |
 | Store | Postgres + pgvector, table `knowledge_chunks` | Postgres + pgvector, table `crop_advice_chunks` | LightRAG's own `rag/storage` directory |
 | Embeddings | `gemini-embedding-2`, 768d | `gemini-embedding-2`, 768d | `intfloat/multilingual-e5-small`, local |
 | Entry points | `POST /api/diagnosis/scan`, `POST /api/ai/ask` (also mounted at `/api/voice/ask`) | `POST /api/crops/recommend` | `POST /api/rag/query`, `GET /api/rag/health` |
@@ -30,8 +30,9 @@ system that has not merged.
   orders the rows and writes the reason. Until that PR merges,
   `POST /api/crops/recommend` still ranks the seasonal table in
   `cropController.ts` and has no vector store at all.
-- **Dialect** (PR #68). A generated answer over a graph. No protocol guarantee,
-  and no field on the response says which system produced it.
+- **Conversation** (PR #68). A generated answer over a graph built from the
+  dialect corpus and the disease corpus together. No per-fact guarantee, and no
+  field on the response says which system produced it.
 
 ## What keeps them from colliding
 
@@ -49,27 +50,56 @@ system that has not merged.
   for RAG 3. They are one word apart and do completely different jobs — read the
   import before wiring a caller.
 
-## The one overlap, and the decision it needs
+## The boundary: who answers what
 
-RAG 3's ingest reads `RAG_AGRI_CHUNKS_PATH`, which defaults to the **same**
-disease corpus RAG 1 serves. So once #68 merges, the 48 disease chunks are
-indexed twice, in two systems with different guarantees: RAG 1 returns the exact
-protocol chunk for a disease id, RAG 3 returns a generated answer over a graph
-built from the same text.
+RAG 3 carries the conversation — the chat box and voice control — so it indexes
+the disease corpus as well as the dialect data. That duplication is deliberate,
+not an oversight: a farmer who types "ধানের ব্লাস্টে কী দেব" is having a
+conversation and needs an agronomy answer inside it.
 
-Nothing calls `/api/rag/query` today, so no user sees two answers. The risk is
-the wiring that comes next: a voice question routed to RAG 3 would get a
-plausible graph answer instead of the DAE protocol, and no field on the response
-would say which system answered.
+The cost is real and worth stating: the 48 chunks are now indexed twice, by two
+systems with different guarantees, and every one of them has to be kept in step.
 
-**Recommendation:** give each system one subject. RAG 3 owns dialect and
-language understanding; agronomy stays with RAG 1, which is the only one that can
-point at a protocol chunk. That means dropping the agriculture documents from
-RAG 3's ingest (or setting `RAG_AGRI_CHUNKS_PATH` to an empty file), not
-duplicating them.
+| Question | Goes to | Because |
+|---|---|---|
+| Photo of a sick leaf | **1** | only RAG 1 can cite the protocol chunk it used (`matched_protocol_id`, `is_grounded_rag`) |
+| "What should I grow in Bogura this Rabi?" | **2** | the answer is three stored rows, not generated text |
+| Chat or voice: "ধানের ব্লাস্টে কী দেব?" | **3** | conversation, dialect, follow-ups — with RAG 1's corpus behind it |
+| Dosage for a specific disease | **1**, or **3 citing the protocol** | see the rule below |
+
+### The rule that keeps this safe
+
+A graph answer is generated text. A pesticide name and a dose is a different
+kind of claim from "here is what people in Sylhet say", and a wrong dose harms
+someone. So:
+
+- Every answer now says which system produced it: RAG 1 returns
+  `system: 'disease_kb'` on every branch of the voice result, including the
+  navigation shortcuts. RAG 3 should mirror it with its own value, so a caller
+  can branch on the answer rather than on which endpoint it happened to call.
+- When RAG 3 answers an agronomy question, its `sources` must contain the
+  `agriculture_kb` chunk it drew on. `_extract_sources` already labels them —
+  the caller should refuse to present a dosage that has none.
+- Diagnosis never moves to RAG 3, whatever else does. The response contract is a
+  pointer to the exact protocol chunk, and a graph cannot produce one.
+
+### What the duplication costs, concretely
+
+- **Two things to re-run** when the corpus changes: `npm run seed:knowledge`
+  (RAG 1) and `python -m rag.ingest` (RAG 3). Forgetting the second leaves the
+  chat answering from the previous version of the corpus while diagnosis is
+  current. The boot warning only covers RAG 1.
+- **One retrieval space, two domains.** `query()` runs with `top_k=12` and no
+  source filter, so dialect sentences and protocol paragraphs compete for the
+  same slots. Watch for cross-domain hits in `sources` after merging: ask five
+  agronomy questions and five dialect questions and check that each returns its
+  own kind. If they do not, the fix is two LightRAG workspaces with intent
+  routing, not a bigger `top_k`.
 
 ## Operating notes
 
+- Adding or editing a disease means re-running **both** seeders: RAG 1 for the
+  protocol, RAG 3 for the conversation. They read the same file.
 - Today, `npm run seed:knowledge` is the only corpus seeder on `main`. It needs
   `DATABASE_URL` and `GEMINI_API_KEY`, and makes 48 embedding calls every run.
   `npm run db:setup` (migration plus both seeders) and `npm run seed:crop-advice`
