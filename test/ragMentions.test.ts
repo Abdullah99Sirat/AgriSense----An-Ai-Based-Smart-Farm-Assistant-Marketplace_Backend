@@ -57,34 +57,57 @@ describe('findCropMentionedIn', () => {
 });
 
 describe('findDiseaseMentionedIn', () => {
+  const idOf = (text: string, crop?: string | null) =>
+    findDiseaseMentionedIn(text, crop)?.diseaseId ?? null;
+
   it('resolves a named disease to its id', () => {
-    expect(findDiseaseMentionedIn('ধানের ব্লাস্ট রোগে কী ওষুধ দেব', 'Rice')).toBe('RICE_BLAST');
-    expect(findDiseaseMentionedIn('ধানের পাতায় বাদামি দাগ', 'Rice')).toBe('RICE_BS');
-    expect(findDiseaseMentionedIn('আলুতে নাবি ধসা ধরলে কী করব', 'Potato')).toBe('POT_LB');
+    expect(idOf('ধানের ব্লাস্ট রোগে কী ওষুধ দেব', 'Rice')).toBe('RICE_BLAST');
+    expect(idOf('ধানের পাতায় বাদামি দাগ', 'Rice')).toBe('RICE_BS');
+    expect(idOf('আলুতে নাবি ধসা ধরলে কী করব', 'Potato')).toBe('POT_LB');
   });
 
   it('lands on the right spelling variant', () => {
     // The corpus stores "পাতা কুঁকড়ানো"; the question uses "কোঁকড়ানো".
-    expect(findDiseaseMentionedIn('টমেটোর পাতা কোঁকড়ানো ভাইরাসের প্রতিকার', 'Tomato')).toBe('TOM_LCV');
+    expect(idOf('টমেটোর পাতা কোঁকড়ানো ভাইরাসের প্রতিকার', 'Tomato')).toBe('TOM_LCV');
   });
 
   it('uses the crop to tell two diseases of the same name apart', () => {
     // "নাবি ধসা" exists for both potato and tomato.
-    expect(findDiseaseMentionedIn('নাবি ধসা', 'Potato')).toBe('POT_LB');
-    expect(findDiseaseMentionedIn('নাবি ধসা', 'Tomato')).toBe('TOM_LB');
+    expect(idOf('নাবি ধসা', 'Potato')).toBe('POT_LB');
+    expect(idOf('নাবি ধসা', 'Tomato')).toBe('TOM_LB');
   });
 
-  it('falls back to every crop when the crop hint is wrong', () => {
-    // The mango false positive must not cost the farmer their answer.
-    expect(findDiseaseMentionedIn('আমার জমিতে ব্লাস্ট রোগ', 'Mango')).toBe('RICE_BLAST');
+  it('refuses a name that two crops share when no crop is named', () => {
+    // "বাদামী দাগ" is rice brown spot *and* wheat brown spot. Picking whichever
+    // the corpus lists first would ground the answer on corpus order, so the
+    // caller falls back to vector search instead.
+    expect(findDiseaseMentionedIn('পাতায় বাদামি দাগ')).toBeNull();
+    // With the crop named it is no longer ambiguous.
+    expect(idOf('ধানের পাতায় বাদামি দাগ', 'Rice')).toBe('RICE_BS');
+  });
+
+  it('matches a name that carries a parenthetical annotation', () => {
+    // The tomato entry is labelled "Early Blight (Alternaria leaf blight)", so
+    // the bare words have to match — otherwise the lookup fell through to
+    // potato's "Early Blight" and then excluded it on the crop.
+    expect(idOf('Tomato early blight', 'Tomato')).toBe('TOM_EB');
+    expect(idOf('টমেটোতে আগাম ধসা', 'Tomato')).toBe('TOM_EB');
+  });
+
+  it('reports the crop that owns the disease, not the hint', () => {
+    // "আমার" contains "আম" (mango). The widened lookup finds rice blast, and
+    // the mention must carry Rice — a caller that re-applied the mango hint
+    // would filter the protocol it had just found back out.
+    const mention = findDiseaseMentionedIn('আমার জমিতে ব্লাস্ট রোগ', 'Mango');
+    expect(mention).toEqual({ diseaseId: 'RICE_BLAST', crop: 'Rice' });
   });
 
   it('says nothing for a symptom with no disease name in it', () => {
-    expect(findDiseaseMentionedIn('পাতা হলদে হয়ে যাচ্ছে', 'Rice')).toBeNull();
+    expect(idOf('পাতা হলদে হয়ে যাচ্ছে', 'Rice')).toBeNull();
   });
 
   it('prefers the longer of two overlapping names', () => {
     // "আগাম ধসা" and "নাবি ধসা" both end in "ধসা"; the full name must win.
-    expect(findDiseaseMentionedIn('আলুতে আগাম ধসা', 'Potato')).toBe('POT_EB');
+    expect(idOf('আলুতে আগাম ধসা', 'Potato')).toBe('POT_EB');
   });
 });

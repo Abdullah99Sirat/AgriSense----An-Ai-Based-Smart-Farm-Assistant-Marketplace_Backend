@@ -560,12 +560,14 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
   //
   // A symptom-only question ("পাতায় বাদামি দাগ") names nothing, and there the
   // vector search is the only thing that can help — that is what it is for.
-  const mentionedCrop = findCropMentionedIn(query);
-  const mentionedDisease = findDiseaseMentionedIn(query, mentionedCrop);
-  const matches = mentionedDisease
+  const mention = findDiseaseMentionedIn(query, findCropMentionedIn(query));
+  const matches = mention
     ? await searchKnowledge(query, {
-        crop: mentionedCrop ?? undefined,
-        diseaseId: mentionedDisease,
+        // The matched entity's crop, not the hint that found it: "আমার" reads
+        // as mango, and pairing that hint with rice blast excluded the very
+        // protocol it had just resolved.
+        crop: mention.crop,
+        diseaseId: mention.diseaseId,
         threshold: 0,
         limit: 2,
       })

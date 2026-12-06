@@ -275,37 +275,96 @@ export function findCropMentionedIn(text: string): string | null {
  * With a crop in hand the search is narrowed to that crop's diseases first, so
  * "নাবি ধসা" in a question about potatoes cannot resolve to the tomato one.
  */
-export function findDiseaseMentionedIn(text: string, crop?: string | null): string | null {
+/** A disease named in free text, with the crop that owns it. */
+export interface DiseaseMention {
+  diseaseId: string;
+  /** The corpus entity's crop — not the hint the caller passed in. */
+  crop: string;
+}
+
+/**
+ * A corpus name without its parenthetical annotation.
+ *
+ * `Early Blight (Alternaria leaf blight)` is the tomato entry's label, so a
+ * question asking about "Tomato early blight" does not contain that string —
+ * and the lookup fell through to potato's `Early Blight` instead. The annotation
+ * is provenance, not part of the name a farmer says.
+ */
+function stripAnnotation(name: string): string {
+  return name.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The disease a free-text question names, or null.
+ *
+ * Only fires when the question contains a disease name from the corpus. Two
+ * policies keep it from guessing:
+ *
+ * - **A name shared by two crops is not an answer.** `বাদামী দাগ` is both rice
+ *   brown spot and wheat brown spot; with no crop named, picking whichever the
+ *   corpus lists first would ground the answer on a coin toss. Ambiguous names
+ *   return null, and the caller falls back to vector search, which is what a
+ *   symptom-only question needs anyway.
+ * - **The crop is taken from the matched entity**, never from the caller's
+ *   hint. `আমার` contains `আম` (mango), so a hint can be wrong; the entity that
+ *   matched cannot disagree with itself.
+ */
+export function findDiseaseMentionedIn(
+  text: string,
+  crop?: string | null,
+): DiseaseMention | null {
   const haystack = normalizeBangla(text);
   if (!haystack) return null;
 
   const corpus = loadCorpus();
 
-  /** Longest name in `pool` that the question actually contains. */
-  const longestIn = (pool: KnowledgeEntity[]): string | null => {
-    let best: { id: string; length: number } | null = null;
+  /**
+   * The longest name in `pool` the question contains, with every disease and
+   * crop that name belongs to. More than one id at the winning length means the
+   * name is ambiguous.
+   */
+  const longestIn = (pool: KnowledgeEntity[]) => {
+    let best: { length: number; ids: Set<string>; crops: Set<string> } | null = null;
+
     for (const entity of pool) {
-      for (const name of [entity.disease_bn, entity.disease_en]) {
-        const needle = normalizeBangla(name ?? '');
-        // One- and two-character names would match half the language.
-        if (needle.length < 3 || !haystack.includes(needle)) continue;
-        if (!best || needle.length > best.length) {
-          best = { id: entity.disease_id, length: needle.length };
+      for (const raw of [entity.disease_bn, entity.disease_en]) {
+        if (!raw) continue;
+        for (const candidate of [raw, stripAnnotation(raw)]) {
+          const needle = normalizeBangla(candidate);
+          // One- and two-character names would match half the language.
+          if (needle.length < 3 || !haystack.includes(needle)) continue;
+
+          if (!best || needle.length > best.length) {
+            best = {
+              length: needle.length,
+              ids: new Set([entity.disease_id]),
+              crops: new Set([entity.crop_en]),
+            };
+          } else if (needle.length === best.length) {
+            best.ids.add(entity.disease_id);
+            best.crops.add(entity.crop_en);
+          }
         }
       }
     }
-    return best?.id ?? null;
+    return best;
   };
 
-  // Narrow to the crop first, then widen. A crop hint that came from a false
-  // positive ("আমার" containing "আম") must not hide the answer, and neither
-  // must a model that named the wrong crop — so the wider search always runs
-  // when the narrow one finds nothing.
+  // Narrow to the hinted crop first. A hit there is the farmer's own crop and
+  // wins outright; an ambiguous hit inside one crop is still ambiguous.
   if (crop) {
     const scoped = longestIn(corpus.byCrop.get(crop) ?? []);
-    if (scoped) return scoped;
+    if (scoped) {
+      if (scoped.ids.size !== 1) return null;
+      return { diseaseId: [...scoped.ids][0], crop: [...scoped.crops][0] };
+    }
   }
-  return longestIn(corpus.entities);
+
+  // Nothing in that crop, so the hint was wrong (or absent): widen, and accept
+  // the answer only if exactly one disease carries the name.
+  const wide = longestIn(corpus.entities);
+  if (!wide || wide.ids.size !== 1) return null;
+  return { diseaseId: [...wide.ids][0], crop: [...wide.crops][0] };
 }
 
 export function corpusPromptCatalog(): string {
