@@ -158,14 +158,15 @@ export function loadCorpus(): Corpus {
     }
     byDiseaseId.set(entity.disease_id, entity);
 
-    const cropKey = entity.crop_en.toLowerCase();
+    // Keyed by the canonical name, not the lower-cased one: `supportedCrops`
+    // and `resolveCrop` both speak "Tomato", and a map that answered only to
+    // "tomato" was a silent miss for anyone who asked it the obvious way.
+    const cropKey = entity.crop_en;
     const cropEntities = byCrop.get(cropKey) ?? [];
     cropEntities.push(entity);
     byCrop.set(cropKey, cropEntities);
 
-    if (!supportedCrops.some((crop) => crop.toLowerCase() === cropKey)) {
-      supportedCrops.push(entity.crop_en);
-    }
+    if (!supportedCrops.includes(cropKey)) supportedCrops.push(cropKey);
   }
 
   cached = { entities, byDiseaseId, byCrop, supportedCrops };
@@ -206,6 +207,105 @@ export function resolveDiseaseId(diseaseId: string): string | null {
     .replace(/[^A-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return corpus.byDiseaseId.has(normalized) ? normalized : null;
+}
+
+/**
+ * Bangla text with the parts that vary in spelling removed.
+ *
+ * `বাদামী দাগ` and `বাদামি দাগ` are the same disease written two ways, and a
+ * farmer types whichever comes to hand. Dropping the dependent vowel signs,
+ * the chandrabindu and the nukta leaves the consonant skeleton both spellings
+ * share — the same normalisation Bangla search engines use. The hasanta stays,
+ * because it changes which consonants are joined and therefore the word.
+ *
+ * This is only ever used to *find* a name inside a question. Nothing that is
+ * stored or returned is normalised.
+ */
+export function normalizeBangla(input: string): string {
+  return input
+    .normalize('NFC')
+    .replace(/[\u09BC\u09BE-\u09CC\u09D7\u0981\u0982\u0983]/g, '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * The crop a free-text question is about, or null.
+ *
+ * A **hint, never a filter**. Bangla attaches case endings to the noun, so
+ * "আলুতে" and "ধানের" have to match "আলু" and "ধান" — which also means "আমার"
+ * ("my") contains "আম" ("mango"). There is no cheap way to tell those apart
+ * without a morphology, so this answer is only ever used to narrow which
+ * diseases are considered, and every caller falls back to the full corpus when
+ * the narrowed pool comes up empty.
+ *
+ * Longest match wins: a question mentioning "মিষ্টি কুমড়া" is about that, not
+ * about "কুমড়া". Matching is on the normalised skeleton, so a spelling variant
+ * still lands.
+ */
+export function findCropMentionedIn(text: string): string | null {
+  const haystack = normalizeBangla(text);
+  if (!haystack) return null;
+
+  const corpus = loadCorpus();
+  const candidates: Array<{ name: string; crop: string }> = [
+    ...corpus.supportedCrops.map((crop) => ({ name: crop, crop })),
+    ...Object.entries(CROP_ALIASES).map(([alias, crop]) => ({ name: alias, crop })),
+  ];
+
+  let best: { name: string; crop: string } | null = null;
+  for (const candidate of candidates) {
+    const needle = normalizeBangla(candidate.name);
+    if (!needle || !haystack.includes(needle)) continue;
+    if (!best || needle.length > normalizeBangla(best.name).length) best = candidate;
+  }
+  return best?.crop ?? null;
+}
+
+/**
+ * The disease a free-text question names, or null.
+ *
+ * Deliberately conservative: it only fires when the question actually contains
+ * a disease name from the corpus. When it does not — "পাতায় বাদামি দাগ" is a
+ * symptom, not a name — the caller falls back to vector search, which is the
+ * only thing that can help there.
+ *
+ * With a crop in hand the search is narrowed to that crop's diseases first, so
+ * "নাবি ধসা" in a question about potatoes cannot resolve to the tomato one.
+ */
+export function findDiseaseMentionedIn(text: string, crop?: string | null): string | null {
+  const haystack = normalizeBangla(text);
+  if (!haystack) return null;
+
+  const corpus = loadCorpus();
+
+  /** Longest name in `pool` that the question actually contains. */
+  const longestIn = (pool: KnowledgeEntity[]): string | null => {
+    let best: { id: string; length: number } | null = null;
+    for (const entity of pool) {
+      for (const name of [entity.disease_bn, entity.disease_en]) {
+        const needle = normalizeBangla(name ?? '');
+        // One- and two-character names would match half the language.
+        if (needle.length < 3 || !haystack.includes(needle)) continue;
+        if (!best || needle.length > best.length) {
+          best = { id: entity.disease_id, length: needle.length };
+        }
+      }
+    }
+    return best?.id ?? null;
+  };
+
+  // Narrow to the crop first, then widen. A crop hint that came from a false
+  // positive ("আমার" containing "আম") must not hide the answer, and neither
+  // must a model that named the wrong crop — so the wider search always runs
+  // when the narrow one finds nothing.
+  if (crop) {
+    const scoped = longestIn(corpus.byCrop.get(crop) ?? []);
+    if (scoped) return scoped;
+  }
+  return longestIn(corpus.entities);
 }
 
 export function corpusPromptCatalog(): string {

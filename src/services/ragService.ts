@@ -1,5 +1,7 @@
 import {
   corpusPromptCatalog,
+  findCropMentionedIn,
+  findDiseaseMentionedIn,
   loadCorpus,
   resolveCrop,
   resolveDiseaseId,
@@ -352,19 +354,51 @@ Return ONLY raw JSON, no markdown:
   const diseaseEn = entity?.disease_en || verdict.disease_id || diseaseId;
 
   // Step 2: retrieve the one official protocol for this exact disease id.
+  //
+  // The disease id is the grounding guarantee: only chunks for that id can come
+  // back, so there is nothing for a similarity threshold to decide. Gating on
+  // one meant a real protocol could be filtered out because its wording did not
+  // embed close to the query, and the farmer was told no protocol existed.
   let matches: KnowledgeMatch[] = [];
+  let retrievalFailed = false;
   try {
     matches = await searchKnowledge(
       `${cropEn} ${diseaseEn} ${diseaseBn} ${verdict.symptoms_bn}`,
-      { crop: cropEn, diseaseId, threshold: 0.2, limit: 2 }
+      // The corpus entity owns the crop, not the vision model: a model that
+      // names the right disease under the wrong crop would otherwise filter
+      // its own protocol away.
+      { crop: entity?.crop_en ?? cropEn, diseaseId, threshold: 0, limit: 2 }
     );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'unknown error';
     console.warn('[RAG] Vector retrieval failed:', message);
+    retrievalFailed = true;
   }
 
   const bestMatch = matches.length > 0 ? matches[0] : null;
   if (!bestMatch) {
+    // A failed lookup is not the same answer as a missing protocol. Reporting
+    // NO_PROTOCOL here told the farmer we have nothing for their disease when
+    // the truth was that retrieval was down — the one case that should ask them
+    // to try again rather than to go and find an expert.
+    if (retrievalFailed) {
+      return {
+        status: 'RETRIEVAL_UNAVAILABLE',
+        crop_en: cropEn,
+        crop_bn: cropBn,
+        disease_id: diseaseId,
+        disease_name: diseaseBn,
+        disease_name_en: diseaseEn,
+        is_healthy: false,
+        confidence: Math.min(69, verdict.confidence),
+        severity: verdict.severity,
+        symptoms_bn: verdict.symptoms_bn,
+        treatment_steps: [],
+        is_grounded_rag: false,
+        rejection_reason: 'retrieval_unavailable',
+        image_quality: verdict.image_quality
+      };
+    }
     return {
       status: 'NO_PROTOCOL',
       crop_en: cropEn,
@@ -514,9 +548,28 @@ export async function answerVoiceQueryWithRAG(query: string): Promise<VoiceAssis
     };
   }
 
-  // 2. Agricultural Knowledge Query via Vector Search
-  const matches = await searchKnowledge(query, { threshold: 0.42, limit: 2 });
-  requireGeminiKey();
+  // 2. Agricultural Knowledge Query
+  //
+  // If the question names a disease from the corpus — "ধানের ব্লাস্ট রোগে কী
+  // ওষুধ দেব" — that name is a stronger signal than any similarity score, and
+  // on this corpus it has to be, because every chunk shares one template: the
+  // blast protocol scored 0.7966 against a blast question while a neighbour
+  // scored 0.8077, a gap of 0.011 that no threshold can separate. So a named
+  // disease is filtered exactly, the way the diagnosis path already filters on
+  // the id the vision model returned.
+  //
+  // A symptom-only question ("পাতায় বাদামি দাগ") names nothing, and there the
+  // vector search is the only thing that can help — that is what it is for.
+  const mentionedCrop = findCropMentionedIn(query);
+  const mentionedDisease = findDiseaseMentionedIn(query, mentionedCrop);
+  const matches = mentionedDisease
+    ? await searchKnowledge(query, {
+        crop: mentionedCrop ?? undefined,
+        diseaseId: mentionedDisease,
+        threshold: 0,
+        limit: 2,
+      })
+    : await searchKnowledge(query, { threshold: 0.42, limit: 2 });
 
   const sources: VoiceAssistantSource[] = matches.map((match) => {
     const sourceList = Array.isArray(match.metadata?.sources)
