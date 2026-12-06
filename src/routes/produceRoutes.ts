@@ -7,6 +7,7 @@ import {
   getAuctionHistory,
   getMyLots,
   getSales,
+  getSalesSummary,
   placeBid,
   updateLot,
   uploadLotImage,
@@ -35,6 +36,8 @@ router.get('/auction', getAuction);
 // otherwise swallow the suffix if a parameterised route were ever added.
 router.get('/auction/history', getAuctionHistory);
 router.get('/sales', getSales);
+// Both roles: a farmer's earnings and a shop's auction spend are the same sum.
+router.get('/summary', getSalesSummary);
 
 router.get('/lots', requireRole('FARMER'), getMyLots);
 router.post('/lots', requireRole('FARMER'), createLot);
