@@ -5,6 +5,12 @@ import { env } from '../config/env';
 import { AppError } from '../lib/errors';
 import { readImageDimensions, readWebpDimensions } from '../lib/imageFormat';
 import { canonicalProductCategory } from '../lib/productCategory';
+import {
+  createCallRequest,
+  pickChannel,
+  toWireCallRequest,
+} from '../services/callRequests';
+import { notify } from '../services/notifications';
 import { uploadPublicImage } from '../services/storageService';
 import type { AuthRequest } from '../middleware/authMiddleware';
 import { toWireOrder } from './orderController';
@@ -18,6 +24,17 @@ import { toWireProduct } from './productController';
  * lookup can edit another shop's catalogue, which is exactly the bug this file
  * used to have.
  */
+
+/// How an order status reads to a farmer. The notification names the new state,
+/// and the app's own labels are not reachable from the server.
+const ORDER_STATUS_BN: Record<string, string> = {
+  PENDING: 'অপেক্ষায় আছে',
+  CONFIRMED: 'নিশ্চিত হয়েছে',
+  SHIPPED: 'পাঠানো হয়েছে',
+  DELIVERED: 'পৌঁছে গেছে',
+  REJECTED: 'বাতিল হয়েছে',
+  CANCELLED: 'বাতিল হয়েছে',
+};
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -495,6 +512,15 @@ export const updateOrderStatus = async (req: AuthRequest, res: Response): Promis
     });
   });
 
+  // A status change is the only thing the farmer is waiting on, so it goes to
+  // their bell rather than sitting on a screen they have to reopen.
+  await notify({
+    userId: updated.userId,
+    kind: 'order',
+    titleBn: 'অর্ডারের অবস্থা বদলেছে',
+    bodyBn: `অর্ডার ${updated.orderNo ?? ''} এখন ${ORDER_STATUS_BN[next] ?? next}।`,
+  });
+
   res.status(200).json({ success: true, order: toVendorOrder(updated) });
 };
 
@@ -597,7 +623,16 @@ export const getVendorBusiness = async (req: AuthRequest, res: Response): Promis
     (sum, order) => sum + order.details.reduce((lineSum, detail) => lineSum + detail.subtotal, 0),
     0,
   );
-  const commissionPercent = env.PLATFORM_COMMISSION_PERCENT;
+  // The console's saved rate, not the env default: an admin who changes the
+  // commission must not leave vendors reading a different number from the one
+  // the dashboard charges them at. The env value stays as the fallback for a
+  // database with no settings row yet.
+  const commissionSettings = await prisma.platformSetting.findUnique({
+    where: { id: 'singleton' },
+    select: { commissionPercent: true },
+  });
+  const commissionPercent =
+    commissionSettings?.commissionPercent ?? env.PLATFORM_COMMISSION_PERCENT;
   const commission30 = (revenue30 * commissionPercent) / 100;
   const profit30 = revenue30 - commission30;
 
@@ -827,4 +862,43 @@ export const recordVendorVisit = async (req: AuthRequest, res: Response): Promis
 
   await prisma.vendorVisit.create({ data: { vendorId, userId } });
   res.status(201).json({ success: true });
+};
+
+/**
+ * POST /vendor/customers/:customerId/call — the customer sheet's Call/Message.
+ *
+ * The target is the account id the customer row already carries, and it is only
+ * accepted when that account really is this shop's customer: a customer row is
+ * derived from orders and notes, never from an id the client invents.
+ */
+export const requestCustomerCall = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  const vendor = await vendorFor(requireUser(req));
+  const customerId = String(req.params.customerId);
+  if (!UUID_PATTERN.test(customerId)) {
+    throw new AppError(404, 'not_found', 'Customer not found');
+  }
+
+  const [orders, notes] = await Promise.all([
+    prisma.order.count({ where: { vendorId: vendor.id, userId: customerId } }),
+    prisma.vendorCustomerNote.count({ where: { vendorId: vendor.id, customerId } }),
+  ]);
+  if (orders === 0 && notes === 0) {
+    throw new AppError(404, 'not_found', 'Customer not found');
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const request = await createCallRequest({
+    requesterId: requireUser(req),
+    targetId: customerId,
+    context: 'customer',
+    channel: pickChannel(body.channel),
+  });
+
+  res.status(201).json({
+    success: true,
+    request: toWireCallRequest(request),
+  });
 };

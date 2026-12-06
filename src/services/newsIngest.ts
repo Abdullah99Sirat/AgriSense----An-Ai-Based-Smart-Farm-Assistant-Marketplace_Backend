@@ -1,6 +1,7 @@
 import { Prisma } from '../generated/prisma/client';
 import prisma from '../config/db';
 import { env } from '../config/env';
+import { assertPublicHttpUrl } from '../lib/egress';
 import { AppError } from '../lib/errors';
 import { singleFlight } from '../lib/singleFlight';
 import {
@@ -53,9 +54,20 @@ interface Candidate {
 async function storeCandidate(candidate: Candidate, publish: boolean): Promise<boolean> {
   const existing = await prisma.newsItem.findUnique({
     where: { externalId: candidate.externalId },
-    select: { id: true },
+    select: { id: true, imageUrls: true },
   });
-  if (existing) return false;
+  if (existing) {
+    // Backfill only. Every story ingested before the feeds' pictures were
+    // parsed has an empty image list, and "already have it" would otherwise keep
+    // those cards text-only forever, no matter how often the feed is fetched.
+    if (existing.imageUrls.length === 0 && candidate.imageUrl) {
+      await prisma.newsItem.update({
+        where: { id: existing.id },
+        data: { imageUrls: [candidate.imageUrl] },
+      });
+    }
+    return false;
+  }
 
   try {
     await prisma.newsItem.create({
@@ -91,19 +103,82 @@ async function storeCandidate(candidate: Candidate, publish: boolean): Promise<b
  * relevance gate, and sites that publish no feed, which are agriculture-only but
  * still go through the same gate before anything is published.
  */
+/**
+ * One configured source, with the row to report its result against.
+ *
+ * `id` is null for the env fallback: a deployment that has never opened the
+ * console has feeds to read but no rows to update, and inventing one from a
+ * read would make the run's bookkeeping a second source of truth.
+ */
+type SourceRef = { id: string | null; url: string };
+
+async function recordSourceRun(
+  source: SourceRef,
+  ok: boolean,
+  items: number,
+  error: string | null = null,
+): Promise<void> {
+  if (!source.id) return;
+  try {
+    await prisma.newsSource.update({
+      where: { id: source.id },
+      data: {
+        lastRunAt: new Date(),
+        lastRunOk: ok,
+        lastError: error,
+        itemsLastRun: items,
+      },
+    });
+  } catch {
+    // A deleted source mid-run (an admin removing it) is not a failed run.
+  }
+}
+
+/**
+ * The sources to read: the admin-managed table, or the env vars while it is
+ * still empty. The table wins as soon as it has a row, so a source an admin
+ * paused is not collected again by a fallback.
+ */
+async function resolveSources(): Promise<{ feeds: SourceRef[]; listings: SourceRef[] }> {
+  // Every row, active or not: the fallback must stop the moment the table has
+  // been seeded. Querying only active rows meant that pausing every source —
+  // which is how an admin switches collection off — looked like an empty table
+  // and brought the env list back.
+  const all = await prisma.newsSource.findMany({
+    select: { id: true, url: true, format: true, active: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const rows = all.filter((row) => row.active);
+
+  if (all.length > 0) {
+    return {
+      feeds: rows.filter((row) => row.format === 'rss').map((row) => ({ id: row.id, url: row.url })),
+      listings: rows
+        .filter((row) => row.format !== 'rss')
+        .map((row) => ({ id: row.id, url: row.url })),
+    };
+  }
+
+  const fromEnv = (value: string): SourceRef[] =>
+    value
+      .split(',')
+      .map((url) => url.trim())
+      .filter(Boolean)
+      .map((url) => ({ id: null, url }));
+
+  return { feeds: fromEnv(env.RSS_FEEDS), listings: fromEnv(env.NEWS_SCRAPE_URLS) };
+}
+
 export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestResult> {
-  const feeds = env.RSS_FEEDS.split(',')
-    .map((feed) => feed.trim())
-    .filter(Boolean);
-  const scrapeUrls = env.NEWS_SCRAPE_URLS.split(',')
-    .map((url) => url.trim())
-    .filter(Boolean);
+  const { feeds: feedSources, listings: listingSources } = await resolveSources();
+  const feeds = feedSources.map((source) => source.url);
+  const scrapeUrls = listingSources.map((source) => source.url);
 
   if (feeds.length === 0 && scrapeUrls.length === 0) {
     throw new AppError(
       503,
       'rss_not_configured',
-      'RSS_FEEDS and NEWS_SCRAPE_URLS are empty',
+      'No news source is configured or active',
       undefined,
       'কোনো সংবাদ উৎস এখনো যুক্ত হয়নি।',
     );
@@ -125,9 +200,16 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     failedArticles: 0,
   };
 
-  for (const feed of feeds) {
+  for (const source of feedSources) {
+    const feed = source.url;
+    const createdBefore = result.created;
     let xml = '';
     try {
+      // The URL was checked when an admin saved it, but this is the request the
+      // server actually makes: a row edited in the database, or a name that now
+      // resolves somewhere private, would otherwise reach the internal network.
+      await assertPublicHttpUrl(feed);
+
       // The deadline covers the body read as well as the request: a feed that
       // accepts the connection and then stalls would otherwise hold this loop —
       // and the admin request, and the scheduler's next run — indefinitely.
@@ -137,11 +219,18 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
       });
       if (!response.ok) {
         result.failed += 1;
+        await recordSourceRun(source, false, 0, `HTTP ${response.status}`);
         continue;
       }
       xml = await response.text();
-    } catch {
+    } catch (error) {
       result.failed += 1;
+      await recordSourceRun(
+        source,
+        false,
+        0,
+        error instanceof Error ? error.message : 'unreachable',
+      );
       continue;
     }
 
@@ -154,61 +243,81 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     })();
 
     for (const item of parseRss(xml)) {
-      // Classify what will actually be shown, not the feed's markup: an
-      // attribute value or a tag name can satisfy a term that the rendered text
-      // does not contain.
-      const titleText = plainText(item.title);
-      // `parseRss` falls back to the headline when a feed carries no
-      // description, so the card has something to show. That fallback must not
-      // reach the gate, or two weak words in a headline count twice and a
-      // headline-only item is queued as if its body agreed with it.
-      const summaryText = item.summary === item.title ? '' : plainText(item.summary);
-
-      const gate = classifyAgriculture(titleText, summaryText);
-      if (gate === 'reject') {
-        result.rejected += 1;
-        continue;
-      }
-
-      // A daily feed is only useful if the dates it shows are real. An item
-      // with no date, or one that is days old, is dropped rather than served
-      // with "now" as its timestamp.
-      const publishedAt = item.publishedAt;
-      if (
-        !publishedAt ||
-        publishedAt.getTime() < oldestAllowed ||
-        publishedAt.getTime() > newestAllowed
-      ) {
-        result.stale += 1;
-        continue;
-      }
-
-      // Only a strong term in the title publishes on its own; everything else
-      // waits for a human, which is the existing contract for this table.
-      const externalId = `rss:${item.link}`.slice(0, 290);
-      const stored = await storeCandidate(
-        {
-          title: titleText,
-          // The card keeps the headline fallback when a feed carries no
-          // description; the gate above saw the real, empty summary instead.
-          summary: plainText(item.summary),
-          category: guessCategory(titleText, summaryText),
-          sourceName: host,
-          sourceUrl: item.link,
-          externalId,
-          imageUrl: null,
-          publishedAt,
-        },
-        gate === 'auto',
-      );
-      if (!stored) {
+      // Only the decoding and classification are guarded. The decode runs twice
+      // — once in the parser, once here for the gate — and a malformed entity
+      // throws on the second pass. A database failure must not be mistaken for
+      // an unreadable item, so everything after this block stays outside it.
+      let titleText: string;
+      let summaryText: string;
+      let gate: ReturnType<typeof classifyAgriculture>;
+      try {
+        // Classify what will actually be shown, not the feed's markup: an
+        // attribute value or a tag name can satisfy a term that the rendered text
+        // does not contain.
+        titleText = plainText(item.title);
+        // `parseRss` falls back to the headline when a feed carries no
+        // description, so the card has something to show. That fallback must not
+        // reach the gate, or two weak words in a headline count twice and a
+        // headline-only item is queued as if its body agreed with it.
+        summaryText = item.summary === item.title ? '' : plainText(item.summary);
+        gate = classifyAgriculture(titleText, summaryText);
+      } catch {
         result.skipped += 1;
         continue;
       }
-      result.created += 1;
-      if (gate === 'auto') result.published += 1;
-      else result.drafts += 1;
+
+      {
+        if (gate === 'reject') {
+          result.rejected += 1;
+          continue;
+        }
+
+        // A daily feed is only useful if the dates it shows are real. An item
+        // with no date, or one that is days old, is dropped rather than served
+        // with "now" as its timestamp.
+        const publishedAt = item.publishedAt;
+        if (
+          !publishedAt ||
+          publishedAt.getTime() < oldestAllowed ||
+          publishedAt.getTime() > newestAllowed
+        ) {
+          result.stale += 1;
+          continue;
+        }
+
+        // Only a strong term in the title publishes on its own; everything else
+        // waits for a human, which is the existing contract for this table.
+        const externalId = `rss:${item.link}`.slice(0, 290);
+        const stored = await storeCandidate(
+          {
+            title: titleText,
+            // The card keeps the headline fallback when a feed carries no
+            // description; the gate above saw the real, empty summary instead.
+            summary: plainText(item.summary),
+            category: guessCategory(titleText, summaryText),
+            sourceName: host,
+            sourceUrl: item.link,
+            externalId,
+            // The feed's own picture. `null` when it carries none, which the card
+            // renders as its category icon rather than an empty frame.
+            imageUrl: item.imageUrl,
+            publishedAt,
+          },
+          gate === 'auto',
+        );
+        if (!stored) {
+          result.skipped += 1;
+          continue;
+        }
+        result.created += 1;
+        if (gate === 'auto') result.published += 1;
+        else result.drafts += 1;
+      }
     }
+
+    // What the console shows against this source: when it last answered, how
+    // many stories it produced, and why it failed when it did not.
+    await recordSourceRun(source, true, result.created - createdBefore);
   }
 
   if (scrapeUrls.length > 0) {
@@ -216,6 +325,17 @@ export async function runNewsIngest(now: Date = new Date()): Promise<NewsIngestR
     result.scrapedPages = scraped.pages;
     result.scrapedArticles = scraped.articles.length;
     result.failedArticles = scraped.failedArticles;
+
+    // The crawler reports one aggregate, so each listing is credited with the
+    // run it took part in rather than a per-page count it never returns.
+    for (const source of listingSources) {
+      await recordSourceRun(
+        source,
+        scraped.pages > 0,
+        scraped.articles.length,
+        scraped.pages === 0 ? 'listing did not load' : null,
+      );
+    }
 
     // A listing that loaded but whose articles all failed looks identical to a
     // listing with nothing on it. It is not: the second is a quiet news day and

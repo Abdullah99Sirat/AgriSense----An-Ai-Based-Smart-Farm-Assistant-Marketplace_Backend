@@ -4,6 +4,7 @@ import prisma from '../config/db';
 import { AppError } from '../lib/errors';
 import { isVendorVerified } from '../lib/serializers';
 import type { AuthRequest } from '../middleware/authMiddleware';
+import { notify } from '../services/notifications';
 
 /**
  * Orders.
@@ -142,10 +143,12 @@ export const createOrder = async (req: AuthRequest, res: Response): Promise<void
   }
 
   const products = await prisma.product.findMany({
-    where: { id: { in: items.map((item) => item.productId) } },
+    // A taken-down listing is as unavailable as a deleted one, and checking that
+    // here is what stops a cart built before the takedown from being ordered.
+    where: { id: { in: items.map((item) => item.productId) }, hidden: false },
   });
   if (products.length !== items.length) {
-    throw new AppError(400, 'validation_error', 'A product in the cart no longer exists', undefined, 'কার্টের একটি পণ্য আর পাওয়া যাচ্ছে না।');
+    throw new AppError(400, 'validation_error', 'A product in the cart is no longer available', undefined, 'কার্টের একটি পণ্য আর পাওয়া যাচ্ছে না।');
   }
 
   const vendorIds = new Set(products.map((product) => product.vendorId));
@@ -236,6 +239,33 @@ export const createOrder = async (req: AuthRequest, res: Response): Promise<void
 
     return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: orderInclude });
   });
+
+  // The vendor's bell is how a shop learns about an order, since nothing is
+  // pushed and the dashboard is not always open.
+  // The lookup is inside the try, not just the notify call: the order and its
+  // stock decrement have already committed, so a failure here would return 500
+  // for an order that exists, and the client would place another one.
+  if (vendorId) {
+    try {
+      const shop = await prisma.vendor.findUnique({
+        where: { id: vendorId },
+        select: { userId: true },
+      });
+      if (shop) {
+        await notify({
+          userId: shop.userId,
+          kind: 'order',
+          titleBn: 'নতুন অর্ডার এসেছে',
+          bodyBn: `অর্ডার ${created.orderNo ?? ''} — ৳${Math.round(totalAmount)}`,
+        });
+      }
+    } catch (error) {
+      console.error(
+        '[orders] order notification failed:',
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
 
   res.status(201).json({ success: true, order: toWireOrder(created) });
 };

@@ -9,6 +9,7 @@ import {
   getVendorProducts,
   getVendorStats,
   recordVendorVisit,
+  requestCustomerCall,
   saveCustomerNote,
   setFollowUp,
   uploadProductImage,
@@ -63,6 +64,7 @@ router.delete('/products/:id', deleteProduct);
 router.get('/orders', getVendorOrders);
 router.put('/orders/:id/status', updateOrderStatus);
 
+router.post('/customers/:customerId/call', requestCustomerCall);
 router.put('/customers/:customerId/note', saveCustomerNote);
 router.put('/customers/:customerId/follow-up', setFollowUp);
 
