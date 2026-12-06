@@ -4,6 +4,7 @@ import {
   adminRemoveLot,
   createLot,
   getAuction,
+  getAuctionHistory,
   getMyLots,
   getSales,
   placeBid,
@@ -30,6 +31,9 @@ const photoUpload = multer({
 });
 
 router.get('/auction', getAuction);
+// Ahead of nothing in particular, but it must be declared: `/auction` would
+// otherwise swallow the suffix if a parameterised route were ever added.
+router.get('/auction/history', getAuctionHistory);
 router.get('/sales', getSales);
 
 router.get('/lots', requireRole('FARMER'), getMyLots);
