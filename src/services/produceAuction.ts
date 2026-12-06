@@ -1,6 +1,7 @@
 import { AppError } from '../lib/errors';
 import prisma from '../config/db';
-import { totalFor } from '../lib/auction';
+import { MAUND_KG, totalFor } from '../lib/auction';
+import { notify } from './notifications';
 
 /**
  * Closing the auction.
@@ -30,20 +31,32 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
     },
     select: {
       id: true,
+      title: true,
       farmerId: true,
       quantityKg: true,
       currentBidderId: true,
       currentBidPerMaund: true,
+      farmer: { select: { userId: true } },
+      currentBidder: { select: { userId: true } },
     },
     take: 200,
   });
 
   let sold = 0;
+  /** Deals to announce once the money is committed, never before. */
+  const settled: Array<{
+    title: string;
+    rate: number;
+    quantityKg: number;
+    farmerUserId: string;
+    buyerUserId: string | null;
+  }> = [];
+
   for (const lot of due) {
     const vendorId = lot.currentBidderId!;
     const rate = lot.currentBidPerMaund!;
 
-    await prisma.$transaction(async (tx) => {
+    const soldNow = await prisma.$transaction(async (tx) => {
       const claimed = await tx.cropLot.updateMany({
         where: {
           id: lot.id,
@@ -62,7 +75,7 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
           bidClosesAt: null,
         },
       });
-      if (claimed.count === 0) return;
+      if (claimed.count === 0) return false;
 
       await tx.cropSale.upsert({
         where: { lotId: lot.id },
@@ -76,8 +89,39 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
           total: totalFor(lot.quantityKg, rate),
         },
       });
-      sold += 1;
+      return true;
     });
+
+    if (!soldNow) continue;
+    sold += 1;
+    settled.push({
+      title: lot.title,
+      rate,
+      quantityKg: lot.quantityKg,
+      farmerUserId: lot.farmer.userId,
+      buyerUserId: lot.currentBidder?.userId ?? null,
+    });
+  }
+
+  // Outside the transaction on purpose: a notification is a courtesy, and a
+  // failure to store one must not roll back a sale that already happened.
+  for (const deal of settled) {
+    const maunds = Math.round((deal.quantityKg / MAUND_KG) * 10) / 10;
+    const total = Math.round(totalFor(deal.quantityKg, deal.rate));
+    await notify({
+      userId: deal.farmerUserId,
+      kind: 'auction',
+      titleBn: 'আপনার ফসল নিলামে বিক্রি হয়েছে',
+      bodyBn: `${deal.title} — ${maunds} মণ, ৳${deal.rate}/মণ, মোট ৳${total}।`,
+    });
+    if (deal.buyerUserId) {
+      await notify({
+        userId: deal.buyerUserId,
+        kind: 'auction',
+        titleBn: 'নিলামে আপনার দামেই ফসলটি এসেছে',
+        bodyBn: `${deal.title} — ${maunds} মণ, ৳${deal.rate}/মণ, মোট ৳${total}।`,
+      });
+    }
   }
 
   // A lot nobody bid on simply runs out of time; one with a live bid already
@@ -86,6 +130,24 @@ export async function settleDueLots(now: Date = new Date()): Promise<SettlementR
     where: { status: 'ACTIVE', expiresAt: { lte: now }, currentBidderId: null },
     data: { status: 'EXPIRED' },
   });
+
+  // Only the rows this statement just closed. `updatedAt` is the marker, so a
+  // lot that expired yesterday is not announced again on every tick.
+  if (expired.count > 0) {
+    const closed = await prisma.cropLot.findMany({
+      where: { status: 'EXPIRED', updatedAt: { gte: new Date(now.getTime() - 1_000) } },
+      select: { title: true, farmer: { select: { userId: true } } },
+      take: 200,
+    });
+    for (const lot of closed) {
+      await notify({
+        userId: lot.farmer.userId,
+        kind: 'auction',
+        titleBn: 'নিলামের সময় শেষ, কেউ দাম দেয়নি',
+        bodyBn: `${lot.title} — আবার নিলামে দিতে পারেন।`,
+      });
+    }
+  }
 
   return { sold, expired: expired.count };
 }
