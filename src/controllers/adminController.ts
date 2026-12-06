@@ -397,9 +397,14 @@ export const listOrders = async (_req: AuthRequest, res: Response): Promise<void
  */
 export const listAuction = async (_req: AuthRequest, res: Response): Promise<void> => {
   const now = new Date();
-  const startOfDayDhaka = new Date(now.getTime() - 6 * 60 * 60 * 1000);
-  startOfDayDhaka.setUTCHours(0, 0, 0, 0);
-  const dayStart = new Date(startOfDayDhaka.getTime() + 6 * 60 * 60 * 1000);
+  // Dhaka midnight as an instant: shift the clock forward by the offset, cut it
+  // to midnight, then shift back. Subtracting first and adding afterwards — the
+  // order this had — truncates the wrong instant, so at 08:00Z it produced 06:00Z
+  // (noon in Dhaka) and everything sold before noon fell out of "today".
+  const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+  const dhakaClock = new Date(now.getTime() + DHAKA_OFFSET_MS);
+  dhakaClock.setUTCHours(0, 0, 0, 0);
+  const dayStart = new Date(dhakaClock.getTime() - DHAKA_OFFSET_MS);
 
   const [live, soldToday, gmv, recentSales, stalled] = await Promise.all([
     prisma.cropLot.count({ where: { status: 'ACTIVE', expiresAt: { gt: now } } }),
