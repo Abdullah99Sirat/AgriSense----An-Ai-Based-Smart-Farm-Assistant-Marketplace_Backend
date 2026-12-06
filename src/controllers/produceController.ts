@@ -78,6 +78,9 @@ function round2(value: number): number {
 
 type LotRow = Awaited<ReturnType<typeof findLot>>;
 
+/// One Dhaka day of settlements, as `getSalesSummary`'s SQL returns it.
+type DayTotalRow = { day: string; total: number; kg: number; count: number };
+
 function findLot(id: string) {
   return prisma.cropLot.findUnique({
     where: { id },
@@ -689,6 +692,84 @@ export async function getSales(req: AuthRequest, res: Response): Promise<void> {
       vendor_phone: sale.vendor.user.mobileNumber,
       i_am: isFarmer ? 'farmer' : 'vendor',
     })),
+  });
+}
+
+/**
+ * GET /api/produce/summary — what the auction has been worth to this account.
+ *
+ * The dashboard's "your field at a glance" needs totals over all time and a
+ * per-day series, and neither can be read off the hundred most recent sales the
+ * list endpoint returns. Both are aggregated in the database so the answer does
+ * not silently change when an account passes that hundredth row.
+ *
+ * Days are Dhaka days. The columns are `timestamp without time zone` holding
+ * UTC wall time, so the offset is added before truncating rather than assumed.
+ */
+export async function getSalesSummary(req: AuthRequest, res: Response): Promise<void> {
+  const userId = req.user!.id;
+  const isFarmer = req.user!.role === 'FARMER';
+  const scope = isFarmer ? { farmer: { userId } } : { vendor: { userId } };
+
+  // The raw day query filters on the profile id, not the user id, so the join
+  // stays out of the SQL. `userId` is unique on both tables, so this is one
+  // indexed lookup and at most one row.
+  const profileId = isFarmer
+    ? (await prisma.farmer.findUnique({ where: { userId }, select: { id: true } }))?.id
+    : (await prisma.vendor.findUnique({ where: { userId }, select: { id: true } }))?.id;
+
+  const [totals, perDay, liveLots] = await Promise.all([
+    prisma.cropSale.aggregate({
+      where: scope,
+      _sum: { total: true, quantityKg: true },
+      _count: { _all: true },
+    }),
+    profileId
+      ? isFarmer
+        ? prisma.$queryRaw<DayTotalRow[]>`
+            SELECT to_char(date_trunc('day', s."createdAt" + interval '6 hours'), 'YYYY-MM-DD') AS day,
+                   SUM(s.total)::float AS total,
+                   SUM(s."quantityKg")::float AS kg,
+                   COUNT(*)::int AS count
+              FROM "CropSale" s
+             WHERE s."farmerId" = ${profileId}::uuid
+             GROUP BY 1
+             ORDER BY 1`
+        : prisma.$queryRaw<DayTotalRow[]>`
+            SELECT to_char(date_trunc('day', s."createdAt" + interval '6 hours'), 'YYYY-MM-DD') AS day,
+                   SUM(s.total)::float AS total,
+                   SUM(s."quantityKg")::float AS kg,
+                   COUNT(*)::int AS count
+              FROM "CropSale" s
+             WHERE s."vendorId" = ${profileId}::uuid
+             GROUP BY 1
+             ORDER BY 1`
+      : Promise.resolve<DayTotalRow[]>([]),
+    // How much is still on the block: the number a farmer wants next to what
+    // they have already earned. A shop has nothing on the block to sell.
+    isFarmer
+      ? prisma.cropLot.count({
+          where: { farmer: { userId }, status: 'ACTIVE', expiresAt: { gt: new Date() } },
+        })
+      : Promise.resolve(0),
+  ]);
+
+  res.json({
+    success: true,
+    summary: {
+      // `total` is money the farmer earned or the shop spent; the client labels
+      // it by role rather than the server guessing at a noun.
+      total: Math.round(totals._sum.total ?? 0),
+      quantity_maund: round2((totals._sum.quantityKg ?? 0) / MAUND_KG),
+      sales_count: totals._count._all,
+      live_lots: liveLots,
+      by_day: perDay.map((row) => ({
+        day: row.day,
+        total: Math.round(row.total),
+        quantity_maund: round2(row.kg / MAUND_KG),
+        count: row.count,
+      })),
+    },
   });
 }
 
